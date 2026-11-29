@@ -1,0 +1,1136 @@
+{
+  "id": "gearlab-configurator",
+  "name": "GearLab Configurator",
+  "version": "0.6.0",
+  "description": "Внешняя цилиндрическая пара: прямозубая, косозубая, шевронная с канавкой или цельная шевронная · геометрический черновик. «Запустить» создаёт черновик.",
+  "capabilities": [
+    "commands@0.2",
+    "dialog@0.1",
+    "storage@0.1",
+    "ui@0.1",
+    "forms@0.1",
+    "design@0.1"
+  ],
+  "runtime": {
+    "module": "gearlab-configurator.wasm",
+    "data_format": 1,
+    "commands": [
+      "plugin.preview",
+      "component.create",
+      "component.activate",
+      "occurrence.move",
+      "document.inspect",
+      "inspect.measure",
+      "sketch.create",
+      "sketch.line",
+      "sketch.finish",
+      "solid.extrude",
+      "solid.sweep",
+      "solid.cylinder",
+      "storage.set",
+      "view.fit",
+      "selection.get",
+      "document.revision",
+      "component.list",
+      "storage.get"
+    ],
+    "limits": {
+      "fuel": 1000000000,
+      "memory_mib": 96,
+      "deadline_ms": 30000
+    },
+    "entries": [
+      {
+        "name": "spur",
+        "effect": "edit",
+        "dialog_hook": true,
+        "slots": [
+          {
+            "kind": "ribbon",
+            "name": "Model"
+          }
+        ],
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "properties": {
+            "transmission_type": {
+              "type": "string",
+              "title": "Тип передачи",
+              "default": "spur",
+              "x-solidcraft-section": "00 · Цилиндрическая передача",
+              "oneOf": [
+                {
+                  "const": "spur",
+                  "title": "Прямозубая"
+                },
+                {
+                  "const": "helical",
+                  "title": "Косозубая"
+                },
+                {
+                  "const": "double_helical",
+                  "title": "Шевронная с канавкой"
+                },
+                {
+                  "const": "herringbone",
+                  "title": "Шевронная без канавки"
+                }
+              ]
+            },
+            "helix_angle_deg": {
+              "type": "number",
+              "title": "Угол наклона зубьев β, °",
+              "default": 20,
+              "minimum": 5,
+              "maximum": 35,
+              "description": "При том же нормальном модуле больший угол увеличивает диаметры и осевое перекрытие; у косозубой растёт осевая сила.",
+              "x-solidcraft-visible-when": {
+                "field": "transmission_type",
+                "in": [
+                  "helical",
+                  "double_helical",
+                  "herringbone"
+                ]
+              }
+            },
+            "pinion_hand": {
+              "type": "string",
+              "title": "Направление зубьев шестерни",
+              "default": "right",
+              "oneOf": [
+                {
+                  "const": "right",
+                  "title": "Правая"
+                },
+                {
+                  "const": "left",
+                  "title": "Левая"
+                }
+              ],
+              "description": "У второго колеса направление противоположное; для шеврона это направление первой половины шестерни.",
+              "x-solidcraft-visible-when": {
+                "field": "transmission_type",
+                "in": [
+                  "helical",
+                  "double_helical",
+                  "herringbone"
+                ]
+              }
+            },
+            "center_gap_mm": {
+              "type": "number",
+              "title": "Центральная канавка, мм",
+              "default": 2,
+              "minimum": 0.5,
+              "maximum": 98,
+              "description": "Канавка входит в габаритную ширину; оставшаяся ширина делится между венцами поровну. Если 3D обновляется медленно, отключите предпросмотр на время настройки.",
+              "x-solidcraft-visible-when": {
+                "field": "transmission_type",
+                "eq": "double_helical"
+              }
+            },
+            "layout": {
+              "type": "string",
+              "title": "Что фиксируем",
+              "default": "teeth",
+              "x-solidcraft-section": "01 · Компоновка",
+              "description": "По зубьям: считаем межосевое. По межосевому: подбираем зубья под целевое отношение.",
+              "oneOf": [
+                {
+                  "const": "teeth",
+                  "title": "Числа зубьев"
+                },
+                {
+                  "const": "center",
+                  "title": "Межосевое и i"
+                }
+              ]
+            },
+            "axis_binding": {
+              "type": "string",
+              "title": "Привязка к осям",
+              "maxLength": 2048
+            },
+            "pinion_teeth": {
+              "type": "integer",
+              "title": "Зубья шестерни",
+              "default": 24,
+              "minimum": 12,
+              "maximum": 100,
+              "description": "Меньше зубьев — компактнее при том же модуле, но выше риск подрезания.",
+              "x-solidcraft-visible-when": {
+                "field": "layout",
+                "eq": "teeth"
+              }
+            },
+            "wheel_teeth": {
+              "type": "integer",
+              "title": "Зубья колеса",
+              "default": 48,
+              "minimum": 12,
+              "maximum": 100,
+              "description": "Больше зубьев колеса при неизменной шестерне — больше передаточное отношение и межосевое.",
+              "x-solidcraft-visible-when": {
+                "field": "layout",
+                "eq": "teeth"
+              }
+            },
+            "center_mm": {
+              "type": "number",
+              "title": "Межосевое, мм",
+              "default": 72,
+              "minimum": 12,
+              "maximum": 1000,
+              "description": "Размер фиксирован. Подбираются целые числа зубьев, без скрытого округления расстояния.",
+              "x-solidcraft-visible-when": {
+                "field": "layout",
+                "eq": "center"
+              }
+            },
+            "target_ratio": {
+              "type": "number",
+              "title": "Целевое отношение i",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 8,
+              "description": "Отношение зубьев колеса к зубьям шестерни. Фактическое значение видно в результате.",
+              "x-solidcraft-visible-when": {
+                "field": "layout",
+                "eq": "center"
+              }
+            },
+            "ratio_tolerance_pct": {
+              "type": "number",
+              "title": "Допуск на отношение, %",
+              "default": 0.1,
+              "minimum": 0,
+              "maximum": 5,
+              "description": "Больший допуск разрешает больше комбинаций зубьев. Межосевое не меняется.",
+              "x-solidcraft-visible-when": {
+                "field": "layout",
+                "eq": "center"
+              }
+            },
+            "series": {
+              "type": "string",
+              "title": "Ряд нормальных модулей",
+              "default": "iso",
+              "x-solidcraft-section": "02 · Модуль и профиль",
+              "oneOf": [
+                {
+                  "const": "iso",
+                  "title": "ISO 54:1996 · ряд I"
+                },
+                {
+                  "const": "gost",
+                  "title": "ГОСТ 9563–60 · ряд I"
+                },
+                {
+                  "const": "din",
+                  "title": "DIN 780-1:1977-05 · ряд I"
+                },
+                {
+                  "const": "custom",
+                  "title": "Свой модуль"
+                }
+              ],
+              "description": "Доступное подмножество рядов: 1–10 мм. Ряд задаёт модуль, не весь профиль и не прочность."
+            },
+            "standard_module": {
+              "type": "string",
+              "title": "Нормальный модуль, мм",
+              "default": "2",
+              "enum": [
+                "1",
+                "1.25",
+                "1.5",
+                "2",
+                "2.5",
+                "3",
+                "4",
+                "5",
+                "6",
+                "8",
+                "10"
+              ],
+              "description": "Крупнее модуль — крупнее зуб. Что изменится в передаче, зависит от режима компоновки.",
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "series",
+                  "eq": "custom"
+                }
+              }
+            },
+            "custom_module_mm": {
+              "type": "number",
+              "title": "Свой нормальный модуль, мм",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 10,
+              "description": "Свой модуль считается по тем же формулам. Проверьте возможность изготовления и инструмент.",
+              "x-solidcraft-visible-when": {
+                "field": "series",
+                "eq": "custom"
+              }
+            },
+            "profile": {
+              "type": "string",
+              "title": "Исходный профиль",
+              "default": "iso53",
+              "oneOf": [
+                {
+                  "const": "iso53",
+                  "title": "ISO 53:1998"
+                },
+                {
+                  "const": "gost13755",
+                  "title": "ГОСТ 13755–2015"
+                },
+                {
+                  "const": "custom",
+                  "title": "Своя эвольвента"
+                }
+              ],
+              "description": "Пресеты задают 20°, головку 1m и радиальный зазор 0,25m. Переходная кривая в черновике не воспроизводит инструмент."
+            },
+            "pressure_angle_deg": {
+              "type": "number",
+              "title": "Угол профиля, °",
+              "default": 20,
+              "minimum": 15,
+              "maximum": 25,
+              "description": "Больший угол обычно уменьшает перекрытие и повышает распорную силу; помогает против подрезания.",
+              "x-solidcraft-visible-when": {
+                "field": "profile",
+                "eq": "custom"
+              }
+            },
+            "addendum_coeff": {
+              "type": "number",
+              "title": "Высота головки / m",
+              "default": 1,
+              "minimum": 0.8,
+              "maximum": 1.2,
+              "description": "Выше головка — длиннее потенциальный контакт, но больше риск интерференции и тонкой вершины.",
+              "x-solidcraft-visible-when": {
+                "field": "profile",
+                "eq": "custom"
+              }
+            },
+            "clearance_coeff": {
+              "type": "number",
+              "title": "Радиальный зазор / m",
+              "default": 0.25,
+              "minimum": 0.2,
+              "maximum": 0.4,
+              "description": "Больше зазор — глубже впадина. Это не боковой люфт и не расчёт прочности у корня.",
+              "x-solidcraft-visible-when": {
+                "field": "profile",
+                "eq": "custom"
+              }
+            },
+            "width_mm": {
+              "type": "number",
+              "title": "Ширина венцов, мм",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100,
+              "description": "При том же усилии большая ширина снижает номинальную нагрузку на миллиметр венца."
+            },
+            "backlash_mm": {
+              "type": "number",
+              "title": "Боковой зазор, мм",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2,
+              "description": "Истончает оба зуба поровну. Ноль — идеальная геометрия; рабочий люфт назначают с учётом допусков и температуры."
+            },
+            "geometry_result": {
+              "type": "string",
+              "title": "Зубья и отношение",
+              "default": "Вычисляется…",
+              "x-solidcraft-section": "03 · Результат и сравнение",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "center_result": {
+              "type": "string",
+              "title": "Межосевое",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "pitch_diameters_result": {
+              "type": "string",
+              "title": "Делительные диаметры",
+              "default": "—",
+              "description": "Шестерня / колесо. Это расчётные диаметры, не наружный габарит.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "transverse_result": {
+              "type": "string",
+              "title": "Торцовые модуль / угол",
+              "default": "—",
+              "description": "Модуль и угол профиля в сечении перпендикулярно оси колеса.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "field": "transmission_type",
+                "in": [
+                  "helical",
+                  "double_helical",
+                  "herringbone"
+                ]
+              }
+            },
+            "contact_result": {
+              "type": "string",
+              "title": "Перекрытие ε",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "total_contact_result": {
+              "type": "string",
+              "title": "Суммарное перекрытие εγ",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "field": "transmission_type",
+                "in": [
+                  "helical",
+                  "double_helical",
+                  "herringbone"
+                ]
+              }
+            },
+            "reference_module_mm": {
+              "type": "number",
+              "title": "База модуля, мм",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 10,
+              "description": "Расчёт меняет только модуль сравнения, соблюдая тот же режим компоновки."
+            },
+            "with_load": {
+              "type": "boolean",
+              "title": "Задать рабочий момент",
+              "default": false,
+              "x-solidcraft-section": "04 · Условия работы"
+            },
+            "torque_nm": {
+              "type": "number",
+              "title": "Момент на шестерне, Н·м",
+              "minimum": 0.0001,
+              "maximum": 100000,
+              "description": "Действительный момент пользователя. Силы пропорциональны моменту; сам момент не подтверждает ресурс.",
+              "x-solidcraft-visible-when": {
+                "field": "with_load",
+                "eq": true
+              }
+            },
+            "material_mode": {
+              "type": "string",
+              "title": "Материал и расчёт",
+              "description": "По марке: момент и справочные свойства. Уточнить свойства: заменить данные по паспорту заготовки. Ручные пределы: задать свои допустимые напряжения.",
+              "oneOf": [
+                {
+                  "const": "catalog",
+                  "title": "По марке"
+                },
+                {
+                  "const": "refined",
+                  "title": "Уточнить свойства"
+                },
+                {
+                  "const": "manual_limits",
+                  "title": "Ручные пределы"
+                }
+              ],
+              "x-solidcraft-visible-when": {
+                "field": "with_load",
+                "eq": true
+              }
+            },
+            "material_pinion": {
+              "type": "string",
+              "title": "Материал шестерни",
+              "default": "unknown",
+              "description": "Источник и состояние появятся в подсказке. Пресет не заменяет паспорт заготовки.",
+              "oneOf": [
+                {
+                  "const": "unknown",
+                  "title": "Не задан"
+                },
+                {
+                  "const": "steel20_n",
+                  "title": "Сталь 20 · норм."
+                },
+                {
+                  "const": "steel35_n",
+                  "title": "Сталь 35 · норм."
+                },
+                {
+                  "const": "steel40_n",
+                  "title": "Сталь 40 · норм."
+                },
+                {
+                  "const": "steel45_n",
+                  "title": "Сталь 45 · норм."
+                },
+                {
+                  "const": "steel50_n",
+                  "title": "Сталь 50 · норм."
+                },
+                {
+                  "const": "ss20kh13_qt1",
+                  "title": "20Х13 · закалка + отпуск"
+                },
+                {
+                  "const": "ss30kh13",
+                  "title": "30Х13"
+                },
+                {
+                  "const": "ss40kh13",
+                  "title": "40Х13"
+                },
+                {
+                  "const": "ss12kh18n10t_q",
+                  "title": "12Х18Н10Т · закалка"
+                },
+                {
+                  "const": "al6061_t6",
+                  "title": "Алюминий 6061-T6"
+                },
+                {
+                  "const": "al6082_t6",
+                  "title": "Алюминий 6082-T6"
+                },
+                {
+                  "const": "al7075_t6",
+                  "title": "Алюминий 7075-T6"
+                },
+                {
+                  "const": "bronze_c93200",
+                  "title": "Бронза C93200 · литьё"
+                },
+                {
+                  "const": "bronze_c95400",
+                  "title": "Бронза C95400 · литьё"
+                },
+                {
+                  "const": "ti_gr2_ann",
+                  "title": "Титан Grade 2 · отжиг"
+                },
+                {
+                  "const": "ti_gr5_ann",
+                  "title": "Титан Grade 5 · отжиг"
+                }
+              ],
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "manual_limits"
+                    }
+                  }
+                ]
+              }
+            },
+            "material_wheel": {
+              "type": "string",
+              "title": "Материал колеса",
+              "default": "same",
+              "description": "Источник и состояние появятся в подсказке. Пресет не заменяет паспорт заготовки.",
+              "oneOf": [
+                {
+                  "const": "same",
+                  "title": "Как у шестерни"
+                },
+                {
+                  "const": "unknown",
+                  "title": "Не задан"
+                },
+                {
+                  "const": "steel20_n",
+                  "title": "Сталь 20 · норм."
+                },
+                {
+                  "const": "steel35_n",
+                  "title": "Сталь 35 · норм."
+                },
+                {
+                  "const": "steel40_n",
+                  "title": "Сталь 40 · норм."
+                },
+                {
+                  "const": "steel45_n",
+                  "title": "Сталь 45 · норм."
+                },
+                {
+                  "const": "steel50_n",
+                  "title": "Сталь 50 · норм."
+                },
+                {
+                  "const": "ss20kh13_qt1",
+                  "title": "20Х13 · закалка + отпуск"
+                },
+                {
+                  "const": "ss30kh13",
+                  "title": "30Х13"
+                },
+                {
+                  "const": "ss40kh13",
+                  "title": "40Х13"
+                },
+                {
+                  "const": "ss12kh18n10t_q",
+                  "title": "12Х18Н10Т · закалка"
+                },
+                {
+                  "const": "al6061_t6",
+                  "title": "Алюминий 6061-T6"
+                },
+                {
+                  "const": "al6082_t6",
+                  "title": "Алюминий 6082-T6"
+                },
+                {
+                  "const": "al7075_t6",
+                  "title": "Алюминий 7075-T6"
+                },
+                {
+                  "const": "bronze_c93200",
+                  "title": "Бронза C93200 · литьё"
+                },
+                {
+                  "const": "bronze_c95400",
+                  "title": "Бронза C95400 · литьё"
+                },
+                {
+                  "const": "ti_gr2_ann",
+                  "title": "Титан Grade 2 · отжиг"
+                },
+                {
+                  "const": "ti_gr5_ann",
+                  "title": "Титан Grade 5 · отжиг"
+                }
+              ],
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "manual_limits"
+                    }
+                  }
+                ]
+              }
+            },
+            "load_result": {
+              "type": "string",
+              "title": "Окружная сила",
+              "default": "Момент не задан",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "radial_result": {
+              "type": "string",
+              "title": "Радиальная сила",
+              "description": "Номинальная сила, раздвигающая колёса. Не полная нагрузка на опору.",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "field": "with_load",
+                "eq": true
+              }
+            },
+            "axial_result": {
+              "type": "string",
+              "title": "Осевая сила",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "transmission_type",
+                      "eq": "spur"
+                    }
+                  }
+                ]
+              }
+            },
+            "normal_result": {
+              "type": "string",
+              "title": "Нормальная сила на зубьях",
+              "default": "—",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "field": "with_load",
+                "eq": true
+              }
+            },
+            "strength_status": {
+              "type": "string",
+              "title": "Статус проверки",
+              "default": "Задайте момент",
+              "description": "Льюис, Герц и эскизная статическая текучесть для идеальной пары. Не расчёт ресурса и не ISO 6336.",
+              "x-solidcraft-section": "05 · Прочность — предварительно",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "target_torque_reserve": {
+              "type": "number",
+              "title": "Запас по моменту",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 10,
+              "description": "Целевой запас в эскизной статической модели. 2 — правило GearLab, а не требование стандарта.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "field": "material_mode",
+                    "eq": "refined"
+                  }
+                ]
+              }
+            },
+            "pinion_yield_mpa": {
+              "type": "number",
+              "title": "Текучесть z₁, МПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2500,
+              "description": "Предел текучести Re/Rp0,2 из паспорта однородного пластичного металла; не предел разрыва Rm. 0 — оставить исходное.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "field": "material_mode",
+                    "eq": "refined"
+                  }
+                ]
+              }
+            },
+            "wheel_yield_mpa": {
+              "type": "number",
+              "title": "Текучесть z₂, МПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2500,
+              "description": "Предел текучести Re/Rp0,2 из паспорта однородного пластичного металла; не предел разрыва Rm. 0 — оставить исходное.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "field": "material_mode",
+                    "eq": "refined"
+                  }
+                ]
+              }
+            },
+            "pinion_e_gpa": {
+              "type": "number",
+              "title": "E шестерни, ГПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2000,
+              "description": "Модуль Юнга для оценки контактного давления. 0 — оставить исходное; в ручном режиме 0 означает не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "catalog"
+                    }
+                  }
+                ]
+              }
+            },
+            "wheel_e_gpa": {
+              "type": "number",
+              "title": "E колеса, ГПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2000,
+              "description": "Модуль Юнга для оценки контактного давления. 0 — оставить исходное; в ручном режиме 0 означает не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "catalog"
+                    }
+                  }
+                ]
+              }
+            },
+            "pinion_poisson": {
+              "type": "number",
+              "title": "ν шестерни",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 0.499,
+              "description": "Коэффициент Пуассона. 0 — оставить исходное; в ручном режиме 0 означает не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "catalog"
+                    }
+                  }
+                ]
+              }
+            },
+            "wheel_poisson": {
+              "type": "number",
+              "title": "ν колеса",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 0.499,
+              "description": "Коэффициент Пуассона. 0 — оставить исходное; в ручном режиме 0 означает не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "catalog"
+                    }
+                  }
+                ]
+              }
+            },
+            "pinion_bending_limit_mpa": {
+              "type": "number",
+              "title": "Предел σF₁, МПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "Изгиб зуба шестерни. Введите обоснованный предел, не подставляйте предел прочности автоматически. 0 — не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "in": [
+                        "catalog",
+                        "refined"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "wheel_bending_limit_mpa": {
+              "type": "number",
+              "title": "Предел σF₂, МПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "Изгиб зуба колеса. Введите обоснованный предел, не подставляйте предел прочности автоматически. 0 — не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "in": [
+                        "catalog",
+                        "refined"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "pair_contact_limit_mpa": {
+              "type": "number",
+              "title": "Предел p₀, МПа",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "Меньший обоснованный предел для двух поверхностей. Не подставляйте твёрдость. 0 — не задано.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "in": [
+                        "catalog",
+                        "refined"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "pinion_bending_result": {
+              "type": "string",
+              "title": "Изгиб шестерни",
+              "default": "—",
+              "description": "Льюис: напряжение / введённый предел, если он есть. Один зуб несёт весь момент.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "wheel_bending_result": {
+              "type": "string",
+              "title": "Изгиб колеса",
+              "default": "—",
+              "description": "Льюис: напряжение / введённый предел, если он есть. Один зуб несёт весь момент.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "contact_pressure_result": {
+              "type": "string",
+              "title": "Давление в полюсе",
+              "default": "—",
+              "description": "Герц: давление / введённый предел. Это не максимальное давление по всей фазе и не расчёт питтинга.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "strength_torque_result": {
+              "type": "string",
+              "title": "Момент по расчёту",
+              "default": "—",
+              "description": "В режиме по марке — момент с выбранным запасом; в ручном — момент до первого введённого предела. Это не допустимый рабочий момент.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              }
+            },
+            "reserve_result": {
+              "type": "string",
+              "title": "Запас по моменту",
+              "default": "—",
+              "description": "Расчётный запас / целевой запас. Это отношение к оценённому моменту начала текучести, не оценка ресурса.",
+              "x-solidcraft-enabled-when": {
+                "any": []
+              },
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "with_load",
+                    "eq": true
+                  },
+                  {
+                    "not": {
+                      "field": "material_mode",
+                      "eq": "manual_limits"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "configure",
+        "effect": "read",
+        "input_schema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "measure-axes",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "configure-from-axes",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "bind-axes",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "capture_only": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    ],
+    "ui": {
+      "ui_version": 1,
+      "panels": [
+        {
+          "id": "gearlab",
+          "title": "GearLab",
+          "zones": [
+            "bottom"
+          ],
+          "layout": {
+            "root": 0,
+            "nodes": [
+              {
+                "widget": {
+                  "split": {
+                    "vertical": false,
+                    "first": 1,
+                    "second": 2
+                  }
+                }
+              },
+              {
+                "widget": {
+                  "group": [
+                    3,
+                    4
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "group": [
+                    5,
+                    6,
+                    7
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "text": "Цилиндрические передачи"
+                }
+              },
+              {
+                "widget": {
+                  "button": {
+                    "label": "Настроить передачу",
+                    "entry": "configure",
+                    "icon": null
+                  }
+                }
+              },
+              {
+                "widget": {
+                  "text": "Выделите две оси, цилиндрические грани или круглые кромки, затем измерьте."
+                }
+              },
+              {
+                "widget": {
+                  "toolbar": [
+                    {
+                      "label": "Измерить",
+                      "entry": "measure-axes",
+                      "icon": null
+                    },
+                    {
+                      "label": "Подставить в настройки",
+                      "entry": "configure-from-axes",
+                      "icon": null
+                    },
+                    {
+                      "label": "Привязка к осям",
+                      "entry": "bind-axes",
+                      "icon": null
+                    }
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "form": {
+                    "bind": "/result",
+                    "fields": [
+                      {
+                        "key": "center",
+                        "label": "Межосевое",
+                        "kind": "text",
+                        "choices": [],
+                        "on_change": null
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "workspaces": []
+    }
+  },
+  "min_host_version": "0.51.2"
+}

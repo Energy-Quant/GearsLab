@@ -1,0 +1,17 @@
+# Build outputs
+**/target/
+*.wasm
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Generated verification models, packages, reports and screenshots
+artifacts/
+
+# Local agent/index state
+.infigraph/
+
+# OS/editor noise
+.DS_Store
+*.swp
