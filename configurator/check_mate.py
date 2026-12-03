@@ -1,4 +1,4 @@
-"""Verify that a generated and reopened pair supports a native mate."""
+"""Verify that a generated and reopened pair carries native gear kinematics."""
 
 import hashlib
 import json
@@ -38,12 +38,11 @@ def check(archive, scratch):
     assert created["result"]["preview"] is False
     close(created["result"]["center_mm"], 73.0)
 
-    [tree, measured, mate, driven, joints] = run(scratch, "mate", [
+    [tree, measured, linked, driven, joints] = run(scratch, "mate", [
         step("component.list", compact=True, bodies=True),
         step("inspect.measure"),
-        step("joint.as_built", type="revolute", name="Mate proof", a="Pinion:1",
-             b="Wheel:1", at={"occurrence": "Wheel:1", "point": [73, 0, 0], "z": [0, 0, 1]}),
-        step("joint.drive", joint="Mate proof", value=15),
+        step("joint.list"),
+        step("joint.drive", joint="Pinion shaft", value=15),
         step("joint.list"),
     ], "--in", source)
 
@@ -58,18 +57,29 @@ def check(archive, scratch):
                for name in components)
     pinion, = components["Pinion"]["occurrences"]
     wheel, = components["Wheel"]["occurrences"]
-    assert pinion["grounded"] and not wheel.get("grounded", False)
+    assert not pinion.get("grounded", False) and not wheel.get("grounded", False)
     pose = wheel["transform"]
     close(pose[3][0], 73.0)
     close(pose[3][1], 0.0)
     close(math.atan2(pose[0][1], pose[0][0]), math.pi - math.pi / 49)
-    assert not mate["errors"] and not mate["conflicts"]
+    assert not linked["errors"] and not linked["conflicts"]
+    saved_joints = {j["name"]: j for j in linked["joints"]}
+    assert set(saved_joints) == {"Pinion shaft", "Wheel shaft"}
+    assert all(j["type"] == "revolute" and j["a"] == 0 for j in saved_joints.values())
+    assert saved_joints["Pinion shaft"]["b"] == pinion["id"]
+    assert saved_joints["Wheel shaft"]["b"] == wheel["id"]
+    [link] = linked["links"]
+    close(link["ratio"], -24.0 / 49.0)
+    assert link["coupling"]["type"] == "gear"
+    close(link["coupling"]["ra"], 24.0)
+    close(link["coupling"]["rb"], 49.0)
     assert driven["moved"] and not driven["errors"] and not driven["conflicts"]
     close(driven["values"][0]["value"], 15.0)
-    [saved_joint] = joints["joints"]
-    assert {saved_joint["a"], saved_joint["b"]} == {pinion["id"], wheel["id"]}
+    moved = {j["name"]: j for j in joints["joints"]}
+    close(moved["Pinion shaft"]["values"][0]["value"], 15.0)
+    close(moved["Wheel shaft"]["values"][0]["value"], -15.0 * 24.0 / 49.0)
     return {"package": archive.name, "sha256": sha, "reopened_components": components,
-            "assembled_center_mm": 73, "joint": saved_joint, "drive": driven}
+            "assembled_center_mm": 73, "joints": saved_joints, "link": link, "drive": driven}
 
 
 if __name__ == "__main__":

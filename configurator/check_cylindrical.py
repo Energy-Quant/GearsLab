@@ -46,10 +46,11 @@ def assert_common_report(report, family):
 def check_family(archive, scratch, package, name, params):
     timings = {}
     first, seconds = plugin_run(scratch, package, params, True)
-    timings["preview_first_s"] = seconds
-    second, seconds = plugin_run(scratch, package, params, True)
-    timings["preview_second_s"] = seconds
-    assert first == second
+    timings["preview_default_s"] = seconds
+    second, seconds = plugin_run(scratch, package, {**params, "show_3d_preview": True}, True)
+    timings["preview_3d_s"] = seconds
+    assert first["preview"] is True and first["preview_geometry"] is True
+    assert first == second and first["preview_kind"] == "exact_brep"
 
     source = scratch / f"{name}.sc"
     started = time.monotonic()
@@ -59,7 +60,10 @@ def check_family(archive, scratch, package, name, params):
     ], "--save", source)
     timings["commit_s"] = time.monotonic() - started
     built = created["result"]
-    expected = dict(first)
+    expected = dict(second)
+    expected.pop("preview_kind")
+    expected.pop("preview_geometry")
+    assert expected.pop("geometry_generated") is False
     actual = dict(built)
     assert expected.pop("preview") is True
     assert actual.pop("preview") is False
@@ -79,7 +83,7 @@ def check_family(archive, scratch, package, name, params):
                for part, c in components.items()), tree
     pinion, = components["Pinion"]["occurrences"]
     wheel, = components["Wheel"]["occurrences"]
-    assert pinion["grounded"] and not wheel.get("grounded", False)
+    assert not pinion.get("grounded", False) and not wheel.get("grounded", False)
     close(wheel["transform"][3][0], 76.62079961826566)
 
     bodies = {b["name"]: b for b in measured["bodies"]}
