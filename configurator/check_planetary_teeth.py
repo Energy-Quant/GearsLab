@@ -11,7 +11,7 @@ from check_layout import fingerprints
 from check_mate import run, step
 
 
-def verify_geometry(scratch, path, kind):
+def verify_geometry(scratch, path, kind, width):
     zs, zp, zr = 25, 23, 71
     beta = 0.0 if kind == "spur" else math.radians(-20 if kind == "helical" else 20)
     module_t = 2.0 / math.cos(beta)
@@ -34,7 +34,9 @@ def verify_geometry(scratch, path, kind):
         base = ((1 + zs / zp) * theta + math.pi - math.pi / zp if is_planet
                 else (0.0, math.pi / zr)[i])
         slope = math.tan(beta) / pitch * (1 if name == "Sun" else -1)
-        heights = (0., 4., 8.) if kind == "herringbone" else (0., 8.)
+        heights = (0., width / 2, width) if kind == "herringbone" else (0., width)
+        close(bodies[name]["bbox"]["min"][2], 0.0, 1e-6)
+        close(bodies[name]["bbox"]["max"][2], width, 1e-6)
         vertices = {tuple(round(v, 9) for v in e[k]) for e in model["edges"] for k in ("start", "end")}
         radii_at_base = [math.hypot(a-x, b-y) for a, b, h in vertices if abs(h) < 1e-7]
         if name == "Ring":
@@ -49,7 +51,7 @@ def verify_geometry(scratch, path, kind):
             assert len(angles) >= z, (name, h, len(angles))
             moment = sum(cmath.exp(1j * z * a) for a in angles) / len(angles)
             assert abs(moment) > 0.5, (name, h, moment)
-            travel = min(h, 8-h) if kind == "herringbone" else h
+            travel = min(h, width-h) if kind == "herringbone" else h
             residual = math.remainder(cmath.phase(moment)/z - base - slope*travel, math.tau/z)
             worst = max(worst, abs(residual))
             close(residual, 0.0)
@@ -63,7 +65,7 @@ def verify_geometry(scratch, path, kind):
                                                      - math.atan2(p[1]-y, p[0]-x), math.tau))
             assert len(traces) >= z, (name, h0, h1, len(traces))
             for turn in traces:
-                close(turn, (h1-h0) * slope * (-1 if h0 == 4.0 else 1))
+                close(turn, (h1-h0) * slope * (-1 if h0 > 0 else 1))
 
     carrier = [e[k] for e in models[-1]["edges"] for k in ("start", "end")]
     for i in range(3):
@@ -72,7 +74,7 @@ def verify_geometry(scratch, path, kind):
         pin = 0.32 * zp * module_t / 2.0
         assert any(abs(h) < 1e-7 and abs(math.hypot(px-x, py-y)-pin) < 1e-7
                    for px, py, h in carrier)
-    assert any(abs(h - 8.5) < 1e-7 for _, _, h in carrier), "plate has no 0.5 mm axial gap"
+    assert any(abs(h - (width + 0.5)) < 1e-7 for _, _, h in carrier), "plate has no 0.5 mm axial gap"
 
     steps = []
     for fraction in (0.0, 0.25, 0.5, 1.0):
@@ -94,9 +96,9 @@ def verify_geometry(scratch, path, kind):
     return {"bodies": len(bodies), "max_tip_phase_error_rad": worst, "poses": checks}
 
 
-def check(archive, kind, scratch):
+def check(archive, kind, scratch, width=8.0):
     plugin, approval = install(archive, scratch)
-    params = {"sun_teeth": 25, "planet_teeth": 23}
+    params = {"sun_teeth": 25, "planet_teeth": 23, "face_width_mm": width}
     if kind != "spur":
         params.update(planetary_tooth_type=kind, pinion_hand="left" if kind == "helical" else "right")
     stamps = []
@@ -106,6 +108,10 @@ def check(archive, kind, scratch):
             step("plugin.run", entry="planetary-draft", preview=preview, params=params,
                  approval=approval, path=str(plugin)), step("joint.list")], "--save", path)
         assert built["result"]["preview"] == preview
+        close(built["result"]["input"]["face_width_mm"], width)
+        active = width / 2 if kind == "herringbone" else width
+        beta = math.radians(0 if kind == "spur" else 20)
+        close(built["result"]["overlap_per_mesh"], active * math.sin(beta) / (2 * math.pi))
         if preview:
             assert built["result"]["preview_kind"] == "exact_brep" and not joints["joints"]
         else:
@@ -118,14 +124,16 @@ def check(archive, kind, scratch):
         for row1, row2 in zip(a["poses"][name], b["poses"][name]):
             for v1, v2 in zip(row1, row2):
                 close(v1, v2)
-    return {"type": kind, "brep_sha256": b["brep_sha256"], **verify_geometry(scratch, path, kind)}
+    return {"type": kind, "face_width_mm": width, "brep_sha256": b["brep_sha256"],
+            **verify_geometry(scratch, path, kind, width)}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--case", action="append", choices=("spur", "helical", "herringbone"))
+    parser.add_argument("--width", type=float, default=8.0, help="total face width in mm")
     args = parser.parse_args()
     for case in args.case or ("spur", "helical", "herringbone"):
         with tempfile.TemporaryDirectory(prefix=f"gearlab-planetary-{case}-") as tmp:
-            print(json.dumps(check(args.archive.resolve(), case, Path(tmp))), flush=True)
+            print(json.dumps(check(args.archive.resolve(), case, Path(tmp), args.width)), flush=True)

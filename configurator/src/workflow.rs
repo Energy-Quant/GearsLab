@@ -75,6 +75,15 @@ pub(super) fn open(entry: &str, params: &str) -> Result<String, PluginError> {
     Ok(json!({"opened":entry}).to_string())
 }
 
+pub(super) fn launcher_fields(params: &str) -> Result<String, PluginError> {
+    let v = reference::input(params)?;
+    Ok(if attached(&v) {
+        json!({"build_mode":{"hint":"Активируйте корень сборки. Если базы заданы конструкционными осями, выделите их в нужном порядке до запуска семейства. Грани, кромки и точки можно выбрать в следующей форме."}}).to_string()
+    } else {
+        "{}".into()
+    })
+}
+
 pub(super) fn hide_context(entry: &str, patch: String) -> Result<String, PluginError> {
     if !TARGETS.iter().any(|(_, family)| *family == entry) {
         return Ok(patch);
@@ -82,6 +91,26 @@ pub(super) fn hide_context(entry: &str, patch: String) -> Result<String, PluginE
     let mut patch = reference::input(&patch)?;
     for key in ["build_mode", "attachment_revision", "attachment_binding"] {
         patch[key]["visible"] = json!(false);
+    }
+    let order = match entry {
+        "spur" => "Сначала шестерня, затем колесо: параллельные оси на расчётном межосевом.",
+        "bevel-family" => {
+            "Сначала шестерня, затем колесо: у конической пары оси пересекаются в вершине конусов, у гипоидной — скрещиваются со знаковым смещением."
+        }
+        "worm-family" => {
+            "Сначала червяк, затем колесо: оси скрещиваются под 90° на расчётном межосевом."
+        }
+        "planetary-draft" => "Одна общая ось солнца/короны, не ось сателлита.",
+        "cycloidal-draft" => "Одна общая ось входа и выхода, не ось эксцентрика.",
+        "rack-pinion" => {
+            "Сначала ось шестерни, затем ось хода рейки на расстоянии делительного радиуса."
+        }
+        _ => "",
+    };
+    if !order.is_empty() {
+        patch["attachment_picks"]["hint"] = json!(format!(
+            "Нажмите «Выбрать», затем укажите базы в 3D. {order} Цилиндр — ось, круглая кромка — также торец, точка эскиза — ось по нормали. Для заранее выделенных осей оставьте поле пустым; очистите его, если порядок неверен. Затем включите «Предпросмотр» и нажмите «Применить»."
+        ));
     }
     Ok(patch.to_string())
 }
@@ -222,6 +251,12 @@ mod tests {
             json!({"hint":"test","visible":false})
         );
         assert_eq!(v["attachment_picks"]["visible"], true);
+        assert!(
+            v["attachment_picks"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("Сначала шестерня")
+        );
         assert_eq!(
             hide_context("new-cylindrical", patch.into()).unwrap(),
             patch

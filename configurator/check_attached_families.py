@@ -30,7 +30,12 @@ def world(p):
     return [o + sum(c*v[j] for c, v in zip(p, FRAME)) for j, o in enumerate(ORIGIN)]
 
 
-def check(archive, entry):
+def check_one(archive, entry, stator_style=None):
+    cases = {"oblique": ("bevel-family", {"bevel_style": "oblique"}),
+             "hypoid": ("bevel-family", {"bevel_style": "hypoid", "axis_offset_mm": -9}),
+             "globoid": ("worm-family", {"worm_form": "globoid"})}
+    label = entry
+    entry, options = cases.get(entry, (entry, {}))
     with tempfile.TemporaryDirectory(prefix="gear-attach-") as td:
         root = Path(td)
         env = {**os.environ, "HOME": td, "SOLIDCRAFT_SETTINGS_DIR": str(root / "settings"),
@@ -76,6 +81,13 @@ def check(archive, entry):
                 proc.stdin.flush()
                 cmd("plugin.install", path=str(archive), approval=info["approval"], archive=sha)
                 offset, direction, driven, ratio, bodies = CASES[entry]
+                if label == "hypoid":
+                    offset = (0, -9, 0)
+                if label == "globoid":
+                    bodies = {"Globoid worm", "Wheel"}
+                if entry == "cycloidal-draft" and stator_style == "pins":
+                    bodies = {f"Stator pin {i}" for i in range(1, 13)} | {
+                        "Eccentric", "Cycloid disk", "Output"}
                 fixture = cmd("component.create", name="Test stand", grounded=True)["occurrence"]
                 cmd("solid.cylinder", body_name="Witness", base=[160, 70, 50], radius=2, height=5)
                 cmd("sketch.create", name="Shaft station", plane={
@@ -93,7 +105,11 @@ def check(archive, entry):
                 cmd("select.set", items=picks)
                 token = invoke("capture-datums", {})
                 assert len(json.loads(token["attachment_binding"])["picks"]) == len(picks)
-                result = invoke(entry, token)
+                params = {**token, **options}
+                if entry == "cycloidal-draft":
+                    assert stator_style in {"housing", "pins"}
+                    params["stator_style"] = stator_style
+                result = invoke(entry, params)
                 assert result["build_mode"] == "attached" and result.get("preview") is not True
                 study_id = result["motion_study"]["study"]
                 saved = root / "mechanism.sc"
@@ -130,11 +146,24 @@ def check(archive, entry):
                 follower = joints[driven]["values"][0]["value"]
                 assert math.isclose(angle, expected, abs_tol=1e-6), (angle, expected)
                 assert math.isclose(follower, expected*ratio, abs_tol=1e-6), (follower, expected*ratio)
-                return {"entry": entry, "zip_sha256": sha, "new_closed_solids": len(bodies),
+                return {"entry": label, "zip_sha256": sha, "new_closed_solids": len(bodies),
                         "persistent_mounts": len(picks), "driver_deg": angle, "follower": driven,
-                        "value": follower, "unit": "mm" if entry == "rack-pinion" else "deg"}
+                        "value": follower, "unit": "mm" if entry == "rack-pinion" else "deg",
+                        **({"stator_style": stator_style} if entry == "cycloidal-draft" else {})}
             finally:
                 proc.stdin.close()
+
+
+def check(archive, entry):
+    if entry == "cycloidal-draft":
+        housing = check_one(archive, entry, "housing")
+        pins = check_one(archive, entry, "pins")
+        assert housing["zip_sha256"] == pins["zip_sha256"]
+        assert housing["new_closed_solids"] == 4 and pins["new_closed_solids"] == 15
+        assert housing["value"] == pins["value"]
+        return {"entry": entry, "zip_sha256": housing["zip_sha256"],
+                "stator_styles": {"housing": housing, "pins": pins}}
+    return check_one(archive, entry)
 
 
 if __name__ == "__main__":
@@ -142,7 +171,7 @@ if __name__ == "__main__":
     parser.add_argument("zip", type=Path)
     parser.add_argument("families", nargs="*", metavar="FAMILY", help=", ".join(CASES))
     args = parser.parse_args()
-    for family in args.families or CASES:
-        if family not in CASES:
+    for family in args.families or [*CASES, "oblique", "hypoid", "globoid"]:
+        if family not in CASES and family not in {"oblique", "hypoid", "globoid"}:
             parser.error(f"Unknown family: {family}")
         print(json.dumps(check(args.zip.resolve(strict=True), family)), flush=True)

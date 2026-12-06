@@ -6,6 +6,8 @@ mod bevel_cad;
 mod cylindrical;
 mod epicyclic;
 mod epicyclic_cad;
+mod globoid;
+mod globoid_cad;
 mod materials;
 mod panel;
 mod preview;
@@ -17,6 +19,7 @@ mod standards;
 mod strength;
 mod workflow;
 mod worm;
+mod worm_profile;
 mod za;
 mod za_cad;
 
@@ -31,6 +34,8 @@ use serde_json::{Value, json};
 use spur::{Gear, Input, Invalid, Layout, Solved, invalid};
 use std::f64::consts::{PI, TAU};
 use strength::{Assessment, Case, Status};
+
+const MAX_FACE_WIDTH_MM: f64 = 160.0;
 
 struct Configurator;
 
@@ -107,7 +112,7 @@ fn read(value: &Value) -> Result<Input, Invalid> {
         angle_deg,
         addendum,
         clearance,
-        width: number("width_mm", 10.0, 1.0, 100.0)?,
+        width: number("width_mm", 10.0, 1.0, MAX_FACE_WIDTH_MM)?,
         backlash: number("backlash_mm", 0.0, 0.0, 2.0)?,
         torque: if value["with_load"].as_bool() == Some(true) {
             Some(number("torque_nm", 0.0, 0.0001, 100_000.0)?)
@@ -156,7 +161,7 @@ fn read_kind(v: &Value) -> Result<Kind, Invalid> {
             gap_mm: if kind == Some("herringbone") {
                 0.0
             } else {
-                number("center_gap_mm", 2.0, 0.5, 98.0)?
+                number("center_gap_mm", 2.0, 0.5, MAX_FACE_WIDTH_MM - 2.0)?
             },
         }
     })
@@ -641,7 +646,7 @@ fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String 
 impl dialog_provider::Guest for Configurator {
     fn update_fields(work: String, params: String) -> Result<String, PluginError> {
         if workflow::target(&work).is_some() {
-            return Ok("{}".into());
+            return workflow::launcher_fields(&params);
         }
         if work == "axis-tools" {
             return panel::axis_fields();
@@ -1416,6 +1421,20 @@ mod tests {
                 assert_eq!(patch[key]["value"], "—", "{key}");
             }
         }
+    }
+
+    #[test]
+    fn axial_width_and_gap_boundaries() {
+        for kind in ["spur", "helical", "double_helical", "herringbone"] {
+            let solve = |w| calculate(&json!({"transmission_type":kind,"width_mm":w}));
+            assert_eq!(solve(160.0).unwrap().input.width, 160.0);
+            assert_eq!(solve(160.01).err().unwrap().field, "width_mm");
+        }
+        let gap = |g| calculate(&json!({"transmission_type":"double_helical","width_mm":160,"center_gap_mm":g}));
+        assert_eq!(gap(158.0).unwrap().helix.unwrap().sections[0][0].unwrap().length_mm, 1.0);
+        assert_eq!(gap(158.01).err().unwrap().field, "center_gap_mm");
+        assert_eq!(rack::Rack::solve(&json!({"width_mm":160})).unwrap().width, 160.0);
+        assert_eq!(rack::Rack::solve(&json!({"width_mm":160.01})).err().unwrap().field, "width_mm");
     }
 }
 

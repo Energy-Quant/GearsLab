@@ -24,6 +24,7 @@ def install(archive, scratch):
 
 PLANETS = {"Sun", "Ring", "Carrier", "Planet 1", "Planet 2", "Planet 3"}
 CYCLOID = {"Stator", "Eccentric", "Cycloid disk", "Output"}
+CYCLOID_PINS = {f"Stator pin {i}" for i in range(1, 13)} | {"Eccentric", "Cycloid disk", "Output"}
 
 
 def close(a, b, tolerance=1e-7):
@@ -130,11 +131,11 @@ def snapshot(source, target, view):
     ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
 
 
-def build(scratch, plugin, approval, entry, tag):
+def build(scratch, plugin, approval, entry, tag, params=None):
     source = scratch / f"{tag}.sc"
     [created] = run(scratch, f"{tag}-build", [
         step("plugin.run", path=str(plugin), approval=approval,
-             entry=entry, preview=False, params={}),
+             entry=entry, preview=False, params=params or {}),
     ], "--save", source)
     result = created["result"]
     assert result["preview"] is False and result["geometry_generated"] is True
@@ -273,6 +274,78 @@ def check_cycloidal(scratch, source):
     }
 
 
+def check_cycloidal_pins(scratch, source):
+    [tree, measured, listed, interference] = inspect_saved(scratch, source, "cycloidal-pins")
+    cs = components(tree)
+    assert set(cs) == {"Stator", "Eccentric", "Cycloid disk", "Output"}, sorted(cs)
+    pin_names = [f"Stator pin {i}" for i in range(1, 13)]
+    assert cs["Stator"]["bodies"] == pin_names, cs["Stator"]["bodies"]
+    bodies = {b["name"]: b for b in measured["bodies"]}
+    assert set(bodies) == CYCLOID_PINS, sorted(bodies)
+    for name in pin_names:
+        close(bodies[name]["volume_mm3"], math.pi * 3**2 * 9, 0.01)
+    for name in CYCLOID_PINS:
+        assert bodies[name]["closed"] and bodies[name]["volume_mm3"] > 0, (name, bodies[name])
+    joints = require_links(listed, [
+        ("Eccentric shaft", "Disk spin", -12.0 / 11.0),
+        ("Eccentric shaft", "Output shaft", -1.0 / 11.0),
+    ])
+    assert joints["Stator fixed"]["type"] == "rigid"
+    assert joints["Stator fixed"]["b"] == occurrence(cs["Stator"])["id"]
+    stats = [require_interference(interference, "cycloidal separate pins")]
+    [drive, driven_joints, _, moved_interference] = driven(
+        scratch, source, "cycloidal-pins", "Eccentric shaft", 90.0)
+    assert not drive.get("stopped_by_contact") and not drive.get("stopped_by_budget"), drive
+    moved = {j["name"]: j for j in driven_joints["joints"]}
+    close(joint_value(moved["Disk spin"]), -90.0 * 12.0 / 11.0)
+    close(joint_value(moved["Output shaft"]), -90.0 / 11.0)
+    stats.append(require_interference(moved_interference, "cycloidal pins eccentric +90°"))
+    return {
+        "pin_count": len(pin_names),
+        "pin_volume_mm3": bodies["Stator pin 1"]["volume_mm3"],
+        "body_count": len(bodies),
+        "interference": stats,
+    }
+
+
+def check_housing_geometry(scratch, source):
+    [faces] = run(scratch, "cycloidal-housing-faces", [
+        step("model.faces", body="Stator"),
+    ], "--in", source)
+    cylinders = [f for f in faces["faces"] if f["surface_type"] == "cylinder"]
+    outer = [f for f in cylinders if math.isclose(f["cylinder"]["radius"], 41.0, abs_tol=1e-8)]
+    assert len(outer) == 1, outer
+    origin = outer[0]["cylinder"]["origin"]
+    close(math.hypot(origin[0], origin[1]), 0.0, 1e-7)
+    working = [f for f in cylinders if math.isclose(f["cylinder"]["radius"], 3.0, abs_tol=1e-8)]
+    centers = {(round(f["cylinder"]["origin"][0], 5), round(f["cylinder"]["origin"][1], 5))
+               for f in working}
+    expected = {(round(35.0 * math.cos(math.tau * i / 12), 5),
+                 round(35.0 * math.sin(math.tau * i / 12), 5)) for i in range(12)}
+    # Seam faces may split a cylindrical lobe, but their axis origins must be these 12 centers.
+    assert centers == expected, (sorted(centers), sorted(expected))
+    # Independent default values: blend radius f, concentric pocket radius 38.
+    blend_f = 2.7721518987341773
+    pocket = 38.0
+    blends = [f for f in cylinders if math.isclose(f["cylinder"]["radius"], blend_f, abs_tol=1e-6)]
+    blend_centers = {(round(f["cylinder"]["origin"][0], 5), round(f["cylinder"]["origin"][1], 5))
+                     for f in blends}
+    assert len(blend_centers) == 24, (len(blend_centers), sorted(blend_centers))
+    center_radius = pocket - blend_f
+    for x, y in blend_centers:
+        close(math.hypot(x, y), center_radius, 1e-4)
+    pockets = [f for f in cylinders if math.isclose(f["cylinder"]["radius"], pocket, abs_tol=1e-8)]
+    assert pockets, "no concentric pocket cylinder"
+    for f in pockets:
+        close(math.hypot(f["cylinder"]["origin"][0], f["cylinder"]["origin"][1]), 0.0, 1e-7)
+    surface_types = {f["surface_type"] for f in faces["faces"]}
+    assert surface_types <= {"cylinder", "plane"}, surface_types
+    return {"outer_radius_mm": outer[0]["cylinder"]["radius"],
+            "working_cylinders": len(centers), "working_cylinder_faces": len(working),
+            "blend_cylinders": len(blend_centers), "blend_radius_mm": blend_f,
+            "pocket_radius_mm": pocket, "pocket_faces": len(pockets)}
+
+
 def check(archive, artifact_dir=None):
     artifact_dir = Path(artifact_dir) if artifact_dir else None
     if artifact_dir is not None:
@@ -300,32 +373,54 @@ def check(archive, artifact_dir=None):
             }
 
         planetary_source, planetary_report = build(scratch, plugin, approval, "planetary-draft", "planetary")
-        cycloidal_source, cycloidal_report = build(scratch, plugin, approval, "cycloidal-draft", "cycloidal")
+        cycloidal_source, cycloidal_report = build(
+            scratch, plugin, approval, "cycloidal-draft", "cycloidal",
+            {"stator_style": "housing"})
+        pins_source, pins_report = build(scratch, plugin, approval, "cycloidal-draft", "cycloidal-pins")
         planetary = check_planetary(scratch, planetary_source)
         cycloidal = check_cycloidal(scratch, cycloidal_source)
+        housing_geometry = check_housing_geometry(scratch, cycloidal_source)
+        pins_geometry = check_cycloidal_pins(scratch, pins_source)
+        assert cycloidal_report["input"]["stator_style"] == "housing"
+        close(cycloidal_report["stator_outer_radius_mm"], 41.0)
+        close(cycloidal["volumes_mm3"]["Stator"], 10627.858739053594, 0.01)
+        close(cycloidal_report["stator_transition_start_radius_mm"], 35.0)
+        close(cycloidal_report["stator_blend_radius_mm"], 2.7721518987341773)
+        close(cycloidal_report["stator_inner_radius_mm"], 38.0)
+        assert pins_report["input"]["stator_style"] == "pins"
+        assert "stator_inner_radius_mm" not in pins_report
 
         protocol = {
             "archive": str(archive), "previews": previews,
             "planetary": {"report": planetary_report, "verification": planetary,
                           "model": None, "preview_png": None},
             "cycloidal": {"report": cycloidal_report, "verification": cycloidal,
+                          "housing_geometry": housing_geometry,
                           "model": None, "preview_png": None},
+            "cycloidal_pins": {"report": pins_report, "verification": pins_geometry,
+                               "model": None, "preview_png": None},
         }
         report_path = None
         if artifact_dir is not None:
             planet_sc = unique_path(folder, f"configurator-planetary-{version}.sc")
-            cycloid_sc = unique_path(folder, f"configurator-cycloidal-{version}.sc")
+            cycloid_sc = unique_path(folder, f"configurator-cycloidal-housing-{version}.sc")
+            pins_sc = unique_path(folder, f"configurator-cycloidal-pins-{version}.sc")
             planet_png = unique_path(folder, f"configurator-planetary-{version}.png")
-            cycloid_png = unique_path(folder, f"configurator-cycloidal-{version}.png")
+            cycloid_png = unique_path(folder, f"configurator-cycloidal-housing-top-{version}.png")
+            pins_png = unique_path(folder, f"configurator-cycloidal-pins-top-{version}.png")
             report_path = unique_path(folder, f"configurator-epicyclic-{version}.json")
             snapshot(planetary_source, planet_png, "iso")
-            snapshot(cycloidal_source, cycloid_png, "iso")
+            snapshot(cycloidal_source, cycloid_png, "top")
+            snapshot(pins_source, pins_png, "top")
             shutil.copyfile(planetary_source, planet_sc)
             shutil.copyfile(cycloidal_source, cycloid_sc)
+            shutil.copyfile(pins_source, pins_sc)
             protocol["planetary"]["model"] = str(planet_sc)
             protocol["planetary"]["preview_png"] = str(planet_png)
             protocol["cycloidal"]["model"] = str(cycloid_sc)
             protocol["cycloidal"]["preview_png"] = str(cycloid_png)
+            protocol["cycloidal_pins"]["model"] = str(pins_sc)
+            protocol["cycloidal_pins"]["preview_png"] = str(pins_png)
             report_path.write_text(json.dumps(protocol, ensure_ascii=False, indent=2) + "\n")
         return protocol, report_path
 
@@ -340,6 +435,7 @@ def main():
             "report": str(report_path),
             "planetary_model": protocol["planetary"]["model"],
             "cycloidal_model": protocol["cycloidal"]["model"],
+            "cycloidal_pins_model": protocol["cycloidal_pins"]["model"],
         }, ensure_ascii=False, indent=2))
     print("SolidCraft epicyclic regression passed")
 

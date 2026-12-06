@@ -106,9 +106,9 @@ impl Planetary {
         let zp = count(v, "planet_teeth", 24, 18, 45)?;
         let n = count(v, "planet_count", 3, 2, 5)?;
         let m = dim(v, "module_mm", 2.0, 1.0, 5.0)?;
-        let w = dim(v, "face_width_mm", 8.0, 2.0, 25.0)?;
-        let j = dim(v, "backlash_mm", 0.16, 0.02, 0.4_f64.min(0.2 * m))?;
         let (teeth, sun_beta) = Teeth::read(v)?;
+        let w = dim(v, "face_width_mm", 8.0, 2.0, crate::MAX_FACE_WIDTH_MM)?;
+        let j = dim(v, "backlash_mm", 0.16, 0.02, 0.4_f64.min(0.2 * m))?;
         let module_t = m / sun_beta.cos();
         let mesh_width = if teeth == Teeth::Herringbone {
             w / 2.0
@@ -279,7 +279,72 @@ fn ring_boundary(g: Gear, alpha: f64, phase: f64, tol: f64) -> Result<Vec<Point>
     Ok(pts)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HousingProfile {
+    pub contact: Point, // end of circular pin arc in the first half cell
+    pub blend_mid: Point,
+    pub root: Point, // tangency on concentric pocket
+    pub blend_radius: f64,
+    pub pocket_radius: f64,
+}
+impl HousingProfile {
+    fn new(r: f64, pin: f64, limit: f64, n: u32) -> Result<Self, Invalid> {
+        let ux = ((limit * limit - r * r - pin * pin) / (2. * r * pin)).clamp(-1., 1.);
+        let uy = (1. - ux * ux).sqrt();
+        let contact = [r + pin * ux, pin * uy];
+        let d = PI / f64::from(n);
+        let (sd, cd) = d.sin_cos();
+        let b = r + pin;
+        // |F|+f <= R+r preserves the wall; arg(F) < pi/N keeps the mirrored blends apart.
+        let wall_cap = (b - limit) * (b + limit) / (2. * (b + r * ux + pin));
+        let denominator = uy * cd - ux * sd;
+        let pitch_cap = if denominator > 0. {
+            0.75 * (r * sd / denominator - pin)
+        } else {
+            f64::INFINITY
+        };
+        let f = wall_cap.min(pitch_cap);
+        if !f.is_finite() || f < 1e-4 {
+            return Err(invalid(
+                "stator_style",
+                "Между цевками недостаточно места для плавного перехода. Уменьшите радиус цевки или число цевок.",
+            ));
+        }
+        let center = [contact[0] + f * ux, contact[1] + f * uy];
+        let dist = center[0].hypot(center[1]);
+        let vx = center[0] / dist;
+        let vy = center[1] / dist;
+        let pocket_radius = dist + f;
+        let root = [pocket_radius * vx, pocket_radius * vy];
+        // Bisect the smaller arc from -u to v on the blending circle.
+        let norm = (vx - ux).hypot(vy - uy);
+        let blend_mid = [
+            center[0] + f * (vx - ux) / norm,
+            center[1] + f * (vy - uy) / norm,
+        ];
+        Ok(Self {
+            contact,
+            blend_mid,
+            root,
+            blend_radius: f,
+            pocket_radius,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stator {
+    Pins,
+    Housing {
+        limit: f64,
+        outer: f64,
+        profile: HousingProfile,
+    },
+}
+
 pub(super) struct Cycloidal {
+    pub stator: Stator,
+    pub stator_wall: Option<f64>,
     pub n: u32,
     pub r: f64,
     pub e: f64,
@@ -299,6 +364,16 @@ pub(super) struct Cycloidal {
 
 impl Cycloidal {
     fn solve(v: &Value) -> Result<Self, Invalid> {
+        let housing = match v.get("stator_style").map_or(Some("pins"), Value::as_str) {
+            Some("pins") => false,
+            Some("housing") => true,
+            _ => {
+                return Err(invalid(
+                    "stator_style",
+                    "Выберите отдельные цевки или цельный корпус.",
+                ));
+            }
+        };
         let n = count(v, "ring_pins", 12, 8, 24)?;
         let r = dim(v, "pin_circle_radius_mm", 35.0, 20.0, 80.0)?;
         let e = dim(v, "eccentricity_mm", 1.5, 0.5, 4.0)?;
@@ -355,6 +430,8 @@ impl Cycloidal {
         }
         let out = -1.0 / (nn - 1.0);
         let mut result = Self {
+            stator: Stator::Pins,
+            stator_wall: None,
             n,
             r,
             e,
@@ -372,6 +449,30 @@ impl Cycloidal {
             offset_factor,
         };
         result.outline = result.boundary()?;
+        if housing {
+            let wall = dim(v, "stator_wall_mm", 3.0, 1.0, 25.0)?;
+            // A polygon vertex norm bounds every chord. Adding e bounds all input phases.
+            let swept = result
+                .outline
+                .iter()
+                .map(|[x, y]| x.hypot(*y))
+                .fold(0.0, f64::max)
+                + e;
+            let inner = r.max(swept + relief / 2.0);
+            // The cap leaves positive thickness where the ring joins the working lobes.
+            if inner > r + 0.875 * rr {
+                return Err(invalid(
+                    "stator_style",
+                    "Цельный корпус заходит в зону движения диска или не соединяется с выступами. Уменьшите эксцентриситет, увеличьте радиус цевки или выберите отдельные цевки.",
+                ));
+            }
+            result.stator = Stator::Housing {
+                limit: inner,
+                outer: r + rr + wall,
+                profile: HousingProfile::new(r, rr, inner, n)?,
+            };
+            result.stator_wall = Some(wall);
+        }
         Ok(result)
     }
 
@@ -457,8 +558,17 @@ impl Stage {
             Self::Cycloidal(p) => (
                 format!("i={} · {} выступов", p.n - 1, p.n - 1),
                 format!(
-                    "Цевки неподвижны. Эксцентрик → пальцевый выход; вращение обратное. Расчётный Ø отверстия под выходной палец {:.2} мм. Без оценки прочности.",
-                    2.0 * p.hole
+                    "{} Эксцентрик → пальцевый выход; вращение обратное. Расчётный Ø отверстия под выходной палец {:.2} мм.{} Без оценки прочности.",
+                    match p.stator {
+                        Stator::Pins => "Отдельные цевки неподвижны.".to_owned(),
+                        Stator::Housing { .. } => "Цельный корпус неподвижен.".to_owned(),
+                    },
+                    2.0 * p.hole,
+                    match p.stator {
+                        Stator::Housing { outer, .. } =>
+                            format!(" Наружный Ø корпуса {:.2} мм.", 2.0 * outer),
+                        Stator::Pins => String::new(),
+                    }
                 ),
             ),
         }
@@ -479,12 +589,34 @@ impl Stage {
             }),
             Self::Cycloidal(p) => json!({
                 "type":"cycloidal_draft","fixed":"stator","input_member":"eccentric","output_member":"pin_plate",
-                "input":{"ring_pins":p.n,"pin_circle_radius_mm":p.r,"eccentricity_mm":p.e,"roller_radius_mm":p.rr,"radial_relief_mm":p.relief,"face_width_mm":p.w,"output_circle_radius_mm":p.output_circle,"output_pin_radius_mm":p.pin,"bore_radius_mm":p.bore,"output_pin_count":p.output_count},
+                "input":{"ring_pins":p.n,"pin_circle_radius_mm":p.r,"eccentricity_mm":p.e,"roller_radius_mm":p.rr,"radial_relief_mm":p.relief,"face_width_mm":p.w,"output_circle_radius_mm":p.output_circle,"output_pin_radius_mm":p.pin,"bore_radius_mm":p.bore,"output_pin_count":p.output_count,
+                    "stator_style":match p.stator { Stator::Pins => "pins", Stator::Housing { .. } => "housing" },"stator_wall_mm":p.stator_wall},
+                "stator_inner_radius_mm":match p.stator { Stator::Housing { profile, .. } => json!(profile.pocket_radius), Stator::Pins => Value::Null },
+                "stator_transition_start_radius_mm":match p.stator { Stator::Housing { limit, .. } => json!(limit), Stator::Pins => Value::Null },
+                "stator_blend_radius_mm":match p.stator { Stator::Housing { profile, .. } => json!(profile.blend_radius), Stator::Pins => Value::Null },
+                "stator_outer_radius_mm":match p.stator { Stator::Housing { outer, .. } => json!(outer), Stator::Pins => Value::Null },
                 "lobes":p.n-1,"output_hole_diameter_mm":2.0*p.hole,"curvature_offset_factor":p.offset_factor,
                 "profile_segments":p.outline.len(),"profile_chord_error_limit_mm":p.relief/2.0,
                 "output_per_input":p.out,"reduction":p.n-1,"disk_relative_per_input":p.rel
             }),
         };
+        if let Some(input) = report["input"].as_object_mut() {
+            if input.get("stator_wall_mm").is_some_and(Value::is_null) {
+                input.remove("stator_wall_mm");
+            }
+        }
+        if let Some(object) = report.as_object_mut() {
+            for key in [
+                "stator_inner_radius_mm",
+                "stator_transition_start_radius_mm",
+                "stator_blend_radius_mm",
+                "stator_outer_radius_mm",
+            ] {
+                if object.get(key).is_some_and(Value::is_null) {
+                    object.remove(key);
+                }
+            }
+        }
         report["format"] = json!(1);
         report["status"] = json!("geometry_draft_not_rated");
         report["geometry_generated"] = json!(false);
@@ -594,6 +726,102 @@ mod tests {
                 .map(|(&a, &b)| dist(pin, a, b))
                 .fold(f64::INFINITY, f64::min);
             assert!(nearest >= d.rr + d.relief / 2.0 - 1e-10);
+        }
+    }
+
+    #[test]
+    fn planetary_face_width_is_total_for_every_tooth_type() {
+        for kind in ["spur", "helical", "herringbone"] {
+            let solve = |w| Planetary::solve(&json!({"planetary_tooth_type":kind,"face_width_mm":w}));
+            for width in [2.0, 25.0, 50.0, 160.0] {
+                let p = solve(width).unwrap();
+                let section = if kind == "herringbone" { width / 2.0 } else { width };
+                assert_eq!(p.w, width);
+                assert!((p.overlap - section * p.sun_beta.sin().abs() / (2.0 * PI)).abs() < 1e-12);
+                for (g, sun) in [(p.sun, true), (p.planet, false), (p.ring, false)] {
+                    let [first, second] = p.sections(g, sun);
+                    let first = first.unwrap();
+                    assert_eq!(first.length_mm, section);
+                    if kind == "herringbone" {
+                        let b = second.unwrap();
+                        assert_eq!((b.start_mm, b.length_mm, b.turn_deg), (section, section, -first.turn_deg));
+                    } else { assert!(second.is_none()); }
+                }
+            }
+            for width in [1.99, 160.01] {assert_eq!(solve(width).err().unwrap().field, "face_width_mm");}
+        }
+    }
+
+    #[test]
+    fn stator_defaults_to_pins_and_ignores_wall() {
+        let plain = Cycloidal::solve(&json!({})).unwrap();
+        let stale = Cycloidal::solve(&json!({"stator_wall_mm":99})).unwrap();
+        assert_eq!(plain.stator, Stator::Pins);
+        assert_eq!(plain.outline, stale.outline);
+        assert_eq!(plain.stator_wall, None);
+    }
+
+    #[test]
+    fn housing_consumes_wall_without_changing_the_disk() {
+        let pins =
+            Cycloidal::solve(&json!({"pin_circle_radius_mm":45,"eccentricity_mm":2})).unwrap();
+        let housing = Cycloidal::solve(&json!({"stator_style":"housing","pin_circle_radius_mm":45,"eccentricity_mm":2,"stator_wall_mm":5})).unwrap();
+        let Stator::Housing { limit, outer, .. } = housing.stator else {
+            panic!("expected housing");
+        };
+        assert!((limit - 45.925).abs() < 0.01, "limit={limit}");
+        assert!((outer - 53.0).abs() < 1e-12, "outer={outer}");
+        assert_eq!(housing.stator_wall, Some(5.0));
+        assert_eq!(pins.outline, housing.outline);
+        let thinner = Cycloidal::solve(&json!({"stator_style":"housing","pin_circle_radius_mm":45,"eccentricity_mm":2,"stator_wall_mm":2})).unwrap();
+        assert_eq!(thinner.outline, housing.outline);
+    }
+
+    #[test]
+    fn housing_rejects_swept_high_eccentricity_profiles() {
+        let params = json!({"pin_circle_radius_mm":60,"eccentricity_mm":3.5,"roller_radius_mm":2,"radial_relief_mm":0.05});
+        assert_eq!(Cycloidal::solve(&params).unwrap().stator, Stator::Pins);
+        let mut housing = params.clone();
+        housing["stator_style"] = json!("housing");
+        let error = Cycloidal::solve(&housing).err().unwrap();
+        assert_eq!(error.field, "stator_style");
+    }
+
+    #[test]
+    fn housing_profile_caps_wall_and_pitch() {
+        let spread = HousingProfile::new(35.0, 3.0, 35.0, 12).unwrap();
+        assert!(
+            (spread.pocket_radius - 38.0).abs() < 1e-9,
+            "pocket={}",
+            spread.pocket_radius
+        );
+        assert!(
+            (spread.blend_radius - 2.7721518987341773).abs() < 1e-9,
+            "f={}",
+            spread.blend_radius
+        );
+        let packed = HousingProfile::new(32.0, 4.0, 32.0, 24).unwrap();
+        assert!(
+            packed.pocket_radius < 36.0,
+            "pocket={}",
+            packed.pocket_radius
+        );
+        assert!(
+            packed.blend_radius < 2.7721518987341773,
+            "f={}",
+            packed.blend_radius
+        );
+        for (profile, r, pin, limit, n) in
+            [(spread, 35.0, 3.0, 35.0, 12), (packed, 32.0, 4.0, 32.0, 24)]
+        {
+            let contact = profile.contact[0].hypot(profile.contact[1]);
+            assert!((contact - limit).abs() < 1e-9, "contact={contact}");
+            let root = profile.root[0].hypot(profile.root[1]);
+            assert!(root <= r + pin + 1e-9, "root={root}");
+            assert!((root - profile.pocket_radius).abs() < 1e-9);
+            let root_angle = profile.root[1].atan2(profile.root[0]);
+            assert!(root_angle < PI / f64::from(n), "angle={root_angle}");
+            assert!(profile.blend_radius > 0.0);
         }
     }
 

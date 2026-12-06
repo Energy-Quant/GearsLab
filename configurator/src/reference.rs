@@ -1,4 +1,4 @@
-use crate::{Invalid, PluginError, Progress, bevel, field, invalid, standards, workflow, worm};
+use crate::{Invalid, PluginError, bevel, field, invalid, standards, workflow, worm};
 use serde_json::{Value, json};
 
 pub(super) fn handles(entry: &str) -> bool {
@@ -64,6 +64,17 @@ fn depth_system(v: &Value) -> Result<worm::DepthSystem, Invalid> {
     }
 }
 
+fn worm_selectors(v: &Value) -> Result<(String, String), Invalid> {
+    let form = choice(v, "worm_form", "cylindrical", &["cylindrical", "globoid"])?;
+    let profile = if form == "cylindrical" {
+        choice(v, "worm_profile", "za", &["za", "zn", "zi", "zk", "zc"])?
+    } else {
+        // A hidden stale cylindrical profile is not meaningful for the Hindley form.
+        "za".into()
+    };
+    Ok((form, profile))
+}
+
 fn normalize(entry: &str, v: &Value) -> Result<(String, Value), Invalid> {
     let mut v = v.clone();
     match entry {
@@ -78,20 +89,22 @@ fn normalize(entry: &str, v: &Value) -> Result<(String, Value), Invalid> {
             let effective = match style.as_str() {
                 "octoid" => "bevel-octoid",
                 "spherical" => "bevel-draft",
-                _ => "spatial-layout",
+                _ => "bevel-spatial",
             };
-            if effective == "spatial-layout" {
+            if effective == "bevel-spatial" {
                 v["family"] = json!(style);
                 if let Some(object) = v.as_object_mut() {
                     object.remove("torque_nm");
-                    object.remove("pressure_angle_deg");
                 }
             }
             Ok((effective.into(), v))
         }
         "worm-family" => {
             let style = choice(&v, "worm_style", "pair", &["pair", "worm"])?;
+            let (form, profile) = worm_selectors(&v)?;
             v["worm_style"] = json!(style);
+            v["worm_form"] = json!(form);
+            v["worm_profile"] = json!(profile);
             if v.get("worm_depth_system").is_none() {
                 v["worm_depth_system"] = json!("gost");
             }
@@ -105,6 +118,22 @@ fn normalize(entry: &str, v: &Value) -> Result<(String, Value), Invalid> {
                 .into(),
                 v,
             ))
+        }
+        "worm-reference" | "worm-za-draft" | "worm-za-pair" => {
+            let incompatible = |key: &str, expected: &str| {
+                v.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value != expected)
+            };
+            if incompatible("worm_form", "cylindrical") || incompatible("worm_profile", "za") {
+                return Err(invalid(
+                    "worm_profile",
+                    "Старые команды worm-za-* поддерживают только цилиндрический ZA. Используйте consolidated worm-family.",
+                ));
+            }
+            v["worm_form"] = json!("cylindrical");
+            v["worm_profile"] = json!("za");
+            Ok((entry.into(), v))
         }
         _ => Ok((entry.into(), v)),
     }
@@ -155,9 +184,19 @@ fn solve(entry: &str, v: &Value) -> Result<(Value, String, String), Invalid> {
                 hint,
             ))
         }
+        "bevel-spatial" => {
+            let layout = crate::spatial_layout::Layout::solve(v)?;
+            let backlash = number(v, "backlash_mm", 0.15)?;
+            if !(0.0..=1.0).contains(&backlash) {
+                return Err(invalid("backlash_mm", "Допустимый боковой зазор: 0–1 мм."));
+            }
+            Ok(layout.toothed_report(backlash))
+        }
         "worm-reference" | "worm-za-draft" | "worm-za-pair" => {
             let spec = worm_input(v)?;
-            let spec_json = json!({"starts":spec.starts,"wheel_teeth":spec.wheel_teeth,"axial_module_mm":spec.axial_module,"worm_reference_diameter_mm":spec.worm_ref_diameter,"axial_pressure_angle_deg":spec.axial_pressure_angle_deg,"worm_depth_system":spec.depth_system.name(),"shaft_angle_deg":90,"wheel_profile_shift":0});
+            let form = v["worm_form"].as_str().unwrap_or("cylindrical");
+            let profile = v["worm_profile"].as_str().unwrap_or("za");
+            let spec_json = json!({"starts":spec.starts,"wheel_teeth":spec.wheel_teeth,"axial_module_mm":spec.axial_module,"worm_reference_diameter_mm":spec.worm_ref_diameter,"axial_pressure_angle_deg":spec.axial_pressure_angle_deg,"worm_depth_system":spec.depth_system.name(),"worm_form":form,"worm_profile":(form=="cylindrical").then_some(profile),"shaft_angle_deg":90,"wheel_profile_shift":0});
             let r = worm::solve(spec)?;
             let hint = format!(
                 "i={:.3} · pₓ={:.3}, ход={:.3} мм · γ={:.3}° · mₙ={:.3} мм, αₙ={:.3}° · Ø впадин {:.3}/{:.3} мм. Только расчёт: без зубьев, КПД и оценки прочности.",
@@ -170,8 +209,26 @@ fn solve(entry: &str, v: &Value) -> Result<(Value, String, String), Invalid> {
                 r.root_diameter[0],
                 r.root_diameter[1]
             );
+            let cylindrical_za = form == "cylindrical" && profile == "za";
+            let report_type = if form == "globoid" {
+                "globoid_worm_reference"
+            } else {
+                "cylindrical_worm_reference"
+            };
+            let method = if form == "globoid" {
+                "hindley_hourglass_zero_shift_numeric_draft_v1"
+            } else if cylindrical_za {
+                "axial_module_zero_shift_v1"
+            } else {
+                "cylindrical_form_class_zero_shift_numeric_draft_v1"
+            };
+            let standards = if cylindrical_za {
+                standards::za(spec, &r)
+            } else {
+                json!({"status":"not_applicable_to_selected_form_class","basis":"ZA applicability is not inherited"})
+            };
             Ok((
-                json!({"format":1,"type":"cylindrical_worm_reference","method":"axial_module_zero_shift_v1","geometry_generated":false,"rated":false,"input":spec_json,"ratio":r.ratio,"diameter_factor":r.diameter_factor,"lead_angle_deg":r.lead_angle_deg,"axial_pitch_mm":r.axial_pitch,"lead_mm":r.lead,"normal_module_mm":r.normal_module,"normal_pressure_angle_deg":r.normal_pressure_angle_deg,"center_mm":r.center,"reference_diameters_mm":r.reference_diameter,"root_diameters_mm":r.root_diameter,"worm_tip_diameter_mm":r.worm_tip_diameter,"wheel_throat_diameter_mm":r.wheel_throat_diameter,"wheel_throat_radius_mm":r.wheel_throat_radius,"standards":standards::za(spec, &r)}),
+                json!({"format":1,"type":report_type,"method":method,"geometry_generated":false,"rated":false,"input":spec_json,"ratio":r.ratio,"diameter_factor":r.diameter_factor,"lead_angle_deg":r.lead_angle_deg,"axial_pitch_mm":r.axial_pitch,"lead_mm":r.lead,"normal_module_mm":r.normal_module,"normal_pressure_angle_deg":r.normal_pressure_angle_deg,"center_mm":r.center,"reference_diameters_mm":r.reference_diameter,"root_diameters_mm":r.root_diameter,"worm_tip_diameter_mm":r.worm_tip_diameter,"wheel_throat_diameter_mm":r.wheel_throat_diameter,"wheel_throat_radius_mm":r.wheel_throat_radius,"standards":standards}),
                 format!("a={:.3} мм", r.center),
                 hint,
             ))
@@ -190,11 +247,11 @@ pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
                 Ok(layout) => {
                     let (_, value, hint) = layout.report();
                     let action = if workflow::attached(&v) {
-                        return Ok(json!({"reference_result":{"value":"Привязка недоступна","hint":LAYOUT_ATTACHMENT_ERROR}}).to_string());
+                        return Ok(json!({"reference_result":{"value":"Только расчёт","hint":"Команда совместимости не строит документ и не использует базы привязки."}}).to_string());
                     } else if entry == "spatial-layout" {
                         "Только расчёт, без построения."
                     } else {
-                        "Будут построены габариты и линии, не рабочие зубья. Нужен пустой документ."
+                        "Команда совместимости возвращает только расчёт."
                     };
                     json!({"reference_result":{"value":value,"hint":format!("{hint} {action}")}})
                 }
@@ -216,23 +273,35 @@ pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
                         "Октоидная боковая поверхность; переход к впадине приближённый. Без оценки прочности.",
                     )
                 } else if effective == "worm-za-draft" {
-                    hint.replace(
-                        "Только расчёт: без зубьев, КПД и оценки прочности.",
-                        "3D только для правого червяка ZA; колесо — точки огибающей в отчёте.",
-                    )
+                    let text = if v["worm_form"].as_str() == Some("globoid") {
+                        "3D только для правого глобоидного червяка; численная форма-класс модель без TCA."
+                    } else if v["worm_profile"].as_str() == Some("za") {
+                        "3D только для правого червяка ZA; колесо — точки огибающей в отчёте."
+                    } else {
+                        "3D только для правого цилиндрического червяка выбранного класса; колесо — точки огибающей в отчёте."
+                    };
+                    hint.replace("Только расчёт: без зубьев, КПД и оценки прочности.", text)
                 } else if effective == "worm-za-pair" {
-                    hint.replace(
-                        "Только расчёт: без зубьев, КПД и оценки прочности.",
-                        "3D-пара ZA: правая нарезка и колесо по огибающей; прочность не рассчитывается.",
-                    )
+                    let text = if v["worm_form"].as_str() == Some("globoid") {
+                        "3D-пара глобоидного червяка и колеса по численной огибающей; без TCA, КПД и прочности."
+                    } else if v["worm_profile"].as_str() == Some("za") {
+                        "3D-пара ZA: правая нарезка и колесо по огибающей; прочность не рассчитывается."
+                    } else {
+                        "3D-пара цилиндрического червяка выбранного класса и колеса по численной огибающей; прочность не рассчитывается."
+                    };
+                    hint.replace("Только расчёт: без зубьев, КПД и оценки прочности.", text)
                 } else {
                     hint
                 };
                 if effective.starts_with("worm-za") {
                     let mut check = report.clone();
-                    if let Err(error) =
-                        crate::za_cad::prepare(&v, &mut check, effective == "worm-za-pair")
-                    {
+                    let pair = effective == "worm-za-pair";
+                    let validation = if v["worm_form"].as_str() == Some("globoid") {
+                        crate::globoid_cad::prepare(&v, &mut check, pair).map(|_| ())
+                    } else {
+                        crate::za_cad::prepare(&v, &mut check, pair).map(|_| ())
+                    };
+                    if let Err(error) = validation {
                         let reason = match error {
                             PluginError::InvalidInput(failure) => failure.reason,
                             other => other.to_string(),
@@ -255,7 +324,10 @@ pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
                     hint.push_str(&format!(
                         " {status} ГОСТ 19624-74: ширина до {limit:.3} мм."
                     ));
-                } else if effective.starts_with("bevel-") {
+                } else if matches!(
+                    effective.as_str(),
+                    "bevel-reference" | "bevel-draft" | "bevel-octoid"
+                ) {
                     hint.push_str(" Рекомендация ГОСТ 19624-74 для этой ширины не применена: вне области стандарта.");
                 } else if effective.starts_with("worm") {
                     let shift = &report["standards"]["profile_shift"];
@@ -269,7 +341,7 @@ pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
                 hint.push_str(if effective.ends_with("-reference") {
                     " Запуск возвращает только расчёт, без предпросмотра и изменения документа."
                 } else if workflow::attached(&v) && effective == "worm-za-draft" {
-                    " Отдельный червяк нельзя привязать как передачу. Выберите пару ZA или режим отдельных деталей."
+                    " Отдельный червяк нельзя привязать как передачу. Выберите построение пары или режим отдельных деталей."
                 } else if workflow::attached(&v) {
                     " Предпросмотр показывает детали на выбранных базах без связей. При построении будут созданы опоры, сопряжения и исследование движения."
                 } else if workflow::parts(&v) {
@@ -287,71 +359,13 @@ pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
     Ok(patch.to_string())
 }
 
-const LAYOUT_ATTACHMENT_ERROR: &str = "Это габаритный макет без рабочих зубьев. Привязка как механизма недоступна: выберите отдельные детали или прямозубую коническую пару.";
-
-fn verify_layout_bodies() -> Result<(), PluginError> {
-    let measured = crate::host("inspect.measure", json!({}))?;
-    let expected: Vec<String> = ["Pinion", "Wheel"]
-        .into_iter()
-        .flat_map(|part| {
-            ["envelope", "axis", "trace 0", "trace 1", "trace 2"]
-                .into_iter()
-                .map(move |piece| format!("Layout {part} {piece}"))
-        })
-        .collect();
-    let bodies = measured["bodies"].as_array();
-    let valid = bodies.is_some_and(|bodies| {
-        bodies.len() == 10
-            && expected.iter().all(|name| {
-                bodies.iter().any(|body| {
-                    body["name"].as_str() == Some(name)
-                        && body["closed"].as_bool() == Some(true)
-                        && body["volume_mm3"].as_f64().is_some_and(|v| v > 0.0)
-                })
-            })
-    });
-    if valid {
-        Ok(())
-    } else {
-        Err(PluginError::Trap(format!(
-            "spatial layout did not produce ten closed positive-volume named bodies: {measured}"
-        )))
-    }
-}
-
 pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     let original = input(params)?;
     workflow::validate(&original)?;
     let (effective, v) = normalize(entry, &original).map_err(field)?;
     if effective == "spatial-layout" {
-        if workflow::attached(&v) {
-            return Err(field(invalid("build_mode", LAYOUT_ATTACHMENT_ERROR)));
-        }
         let layout = crate::spatial_layout::Layout::solve(&v).map_err(field)?;
-        let (mut report, _, _) = layout.report();
-        if entry == "spatial-layout" {
-            return Ok(report.to_string());
-        }
-        report["input"]["bevel_style"] = json!(v["bevel_style"].as_str().unwrap_or("circular"));
-        let is_preview = crate::preview::active()?;
-        workflow::guard(&v, &[], is_preview)?;
-        if workflow::parts(&v) {
-            report["build_mode"] = json!("parts");
-        }
-        let mut progress = Progress::new(2, "компоновка");
-        layout.draw()?;
-        progress.complete("проверка");
-        report["preview"] = json!(is_preview);
-        if is_preview {
-            return crate::preview::finish(report, &mut progress);
-        }
-        verify_layout_bodies()?;
-        report["layout_geometry_committed"] = json!(true);
-        report["geometry_generated"] = json!(true);
-        crate::host("view.fit", json!({}))?;
-        crate::host("storage.set", json!({"document":report}))?;
-        progress.complete("готово");
-        return Ok(report.to_string());
+        return Ok(layout.report().0.to_string());
     }
     let (mut report, _, _) = solve(&effective, &v).map_err(field)?;
     if entry == "bevel-family" {
@@ -360,11 +374,19 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     if entry == "worm-family" {
         report["input"]["worm_style"] = v["worm_style"].clone();
     }
+    if effective == "bevel-spatial" {
+        return crate::spatial_layout::run(&v, report);
+    }
     if matches!(effective.as_str(), "bevel-draft" | "bevel-octoid") {
         return crate::bevel_cad::run(&v, report, effective == "bevel-octoid");
     }
     if matches!(effective.as_str(), "worm-za-draft" | "worm-za-pair") {
-        return crate::za_cad::run(&v, report, effective == "worm-za-pair");
+        let pair = effective == "worm-za-pair";
+        return if v["worm_form"].as_str() == Some("globoid") {
+            crate::globoid_cad::run(&v, report, pair)
+        } else {
+            crate::za_cad::run(&v, report, pair)
+        };
     }
     Ok(report.to_string())
 }
@@ -490,7 +512,7 @@ mod tests {
         assert!(normalize("bevel-family", &json!({"bevel_style":"spherical"})).is_ok());
         for style in ["oblique", "circular", "hypoid"] {
             let (effective, v) = normalize("bevel-family", &json!({"bevel_style":style})).unwrap();
-            assert_eq!(effective, "spatial-layout");
+            assert_eq!(effective, "bevel-spatial");
             assert_eq!(v["family"], style);
         }
         assert!(normalize("bevel-family", &json!({"bevel_style":"beveI"})).is_err());
@@ -530,6 +552,36 @@ mod tests {
         };
         assert!(err.to_string().contains(" worm_length_mm") || err.to_string().contains("длин"));
     }
+    #[test]
+    fn zc_default_pair_prepares_and_folded_curvature_names_the_tool_radius() {
+        let (_, v) = normalize(
+            "worm-family",
+            &json!({"worm_profile":"zc","tool_arc_radius_mm":100.0}),
+        )
+        .unwrap();
+        let (mut report, _, _) = solve("worm-za-pair", &v).unwrap();
+        let prepared = crate::za_cad::prepare(&v, &mut report, true).unwrap();
+        assert!(
+            report["wheel_sections"]
+                .as_array()
+                .is_some_and(|s| s.len() >= 5)
+        );
+        drop(prepared);
+
+        let (_, v) = normalize(
+            "worm-family",
+            &json!({"worm_profile":"zc","tool_arc_radius_mm":20.0}),
+        )
+        .unwrap();
+        let (mut report, _, _) = solve("worm-za-pair", &v).unwrap();
+        let err = crate::za_cad::prepare(&v, &mut report, true)
+            .err()
+            .expect("folded ZC pair accepted");
+        let text = err.to_string();
+        assert!(text.contains("tool_arc_radius_mm"), "{text}");
+        assert!(text.contains("100"), "{text}");
+    }
+
     #[test]
     fn worm_fields_report_unavailable_3d_with_the_specific_reason() {
         let patch: Value =

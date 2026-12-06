@@ -4,7 +4,7 @@ use crate::{
     attachment::{self, Attachment, IDENTITY, Shaft},
     axes::Matrix,
     cylindrical,
-    epicyclic::{Planetary, Stage, Teeth},
+    epicyclic::{Cycloidal, HousingProfile, Planetary, Stage, Stator, Teeth},
     field, host, move_placed_occurrence, outline, preview, reference, require_clean_joint,
     workflow,
 };
@@ -252,7 +252,9 @@ fn build_planetary(
                     "body_name":name,"name":format!("{name} teeth copy")}),
             )?;
             if copied["created_bodies"] != json!([name]) {
-                return Err(PluginError::Trap(format!("No single planet copy: {copied}")));
+                return Err(PluginError::Trap(format!(
+                    "No single planet copy: {copied}"
+                )));
             }
         }
         planets.push((i, occurrence, name));
@@ -328,6 +330,10 @@ fn build_planetary(
     Ok(())
 }
 
+fn stator_pin_name(i: u32) -> String {
+    format!("Stator pin {}", i + 1)
+}
+
 fn pins(
     target: &str,
     n: u32,
@@ -356,25 +362,82 @@ fn pins(
     Ok(())
 }
 
+fn housing(c: &Cycloidal, outer: f64, p: HousingProfile) -> Result<(), PluginError> {
+    let sketch = "Stator tangent profile";
+    host(
+        "sketch.create",
+        json!({"plane":"XY","offset":-1.,"name":sketch}),
+    )?;
+    host(
+        "sketch.circle.center",
+        json!({"center":[0.,0.],"radius":outer,"connect":false}),
+    )?;
+    let step = TAU / f64::from(c.n);
+    let rot = |[x, y]: [f64; 2], i: u32| {
+        let (s, k) = (step * f64::from(i % c.n)).sin_cos();
+        [k * x - s * y, s * x + k * y]
+    };
+    let flip = |[x, y]: [f64; 2]| [x, -y];
+    for i in 0..c.n {
+        let j = i + 1;
+        let arcs = [
+            [
+                rot(flip(p.contact), i),
+                rot([c.r - c.rr, 0.], i),
+                rot(p.contact, i),
+            ],
+            [rot(p.contact, i), rot(p.blend_mid, i), rot(p.root, i)],
+            [
+                rot(p.root, i),
+                polar(p.pocket_radius, step * (f64::from(i) + 0.5)),
+                rot(flip(p.root), j),
+            ],
+            [
+                rot(flip(p.root), j),
+                rot(flip(p.blend_mid), j),
+                rot(flip(p.contact), j),
+            ],
+        ];
+        for [start, through, end] in arcs {
+            host(
+                "sketch.arc.three_point",
+                json!({"start":start,"through":through,"end":end,"connect":false}),
+            )?;
+        }
+    }
+    host("sketch.finish", json!({}))?;
+    host(
+        "solid.extrude",
+        json!({"sketch":sketch,"distance":c.w+1.,"operation":"new","name":"Stator profile","body_name":"Stator"}),
+    )?;
+    Ok(())
+}
+
 fn build_cycloidal(
-    c: &crate::epicyclic::Cycloidal,
+    c: &Cycloidal,
     geometry_only: bool,
     att: Option<&Attachment>,
     progress: &mut Progress,
 ) -> Result<(), PluginError> {
     let stator = member("Stator")?;
-    extrude_profile(
-        "Stator backing",
-        None,
-        &[
-            ([0.0, 0.0], c.r + c.rr + 3.0),
-            ([0.0, 0.0], c.r - c.rr - 1.0),
-        ],
-        -2.5,
-        2.0,
-        "Stator",
-    )?;
-    pins("Stator", c.n, c.r, c.rr, -1., c.w + 1.)?;
+    match c.stator {
+        Stator::Pins => {
+            for i in 0..c.n {
+                let [x, y] = polar(c.r, TAU * f64::from(i) / f64::from(c.n));
+                let name = stator_pin_name(i);
+                cylinder(
+                    &name,
+                    c.rr,
+                    c.w + 1.0,
+                    [x, y, -1.0],
+                    "new",
+                    None,
+                    Some(&name),
+                )?;
+            }
+        }
+        Stator::Housing { outer, profile, .. } => housing(c, outer, profile)?,
+    }
 
     progress.complete("эксцентрик");
     let eccentric = member("Eccentric")?;
@@ -473,20 +536,28 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     let v = reference::input(params)?;
     let preview = preview::active()?;
     let stage = Stage::solve(entry, &v).map_err(field)?;
-    let (expected, driver): (&[&str], &str) = match &stage {
-        Stage::Planetary(p) => (
-            &[
-                "Sun", "Ring", "Carrier", "Planet 1", "Planet 2", "Planet 3", "Planet 4",
-                "Planet 5",
-            ][..3 + p.n as usize],
-            "Sun shaft",
-        ),
-        Stage::Cycloidal(_) => (
-            &["Stator", "Eccentric", "Cycloid disk", "Output"],
-            "Eccentric shaft",
-        ),
+    let (expected, driver): (Vec<String>, &str) = match &stage {
+        Stage::Planetary(p) => {
+            let mut names = vec!["Sun".to_owned(), "Ring".to_owned(), "Carrier".to_owned()];
+            names.extend((1..=p.n).map(|i| format!("Planet {i}")));
+            (names, "Sun shaft")
+        }
+        Stage::Cycloidal(c) => {
+            let mut names: Vec<String> = if c.stator == Stator::Pins {
+                (0..c.n).map(stator_pin_name).collect()
+            } else {
+                vec!["Stator".into()]
+            };
+            names.extend(["Eccentric", "Cycloid disk", "Output"].map(str::to_owned));
+            (names, "Eccentric shaft")
+        }
     };
-    workflow::guard(&v, expected, preview)?;
+    let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    let mut reserved = expected.clone();
+    if matches!(&stage, Stage::Cycloidal(c) if c.stator == Stator::Pins) {
+        reserved.push("Stator");
+    }
+    workflow::guard(&v, &reserved, preview)?;
     let att = if workflow::attached(&v) {
         Some(attachment::prepare(
             &v,
@@ -529,7 +600,7 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
         return preview::finish(report, &mut progress);
     }
     let measured = host("inspect.measure", json!({"bodies":expected}))?;
-    verify_closed(&measured, expected, entry)?;
+    verify_closed(&measured, &expected, entry)?;
     if att.is_some() && !geometry_only {
         report["motion_study"] = attachment::study(driver, 360.)?;
     }

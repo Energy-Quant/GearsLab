@@ -5,6 +5,7 @@ import json
 import math
 import tempfile
 import zipfile
+import shutil
 from pathlib import Path
 
 from check_epicyclic import install
@@ -12,22 +13,31 @@ from check_mate import run, step
 
 
 PAIR = {"Pinion", "Wheel"}
-GUIDES = {f"Layout {part} {piece}" for part in PAIR
-          for piece in ("axis", "envelope", "trace 0", "trace 1", "trace 2")}
 CASES = {
     **{k: ("spur", {"transmission_type": k, "pinion_teeth": 18, "wheel_teeth": 19,
                     "width_mm": 6, "pinion_hand": "left", "show_3d_preview": False}, PAIR, True)
        for k in ("spur", "helical", "herringbone", "double_helical")},
     **{k: ("bevel-family", {"bevel_style": k}, PAIR, True) for k in ("octoid", "spherical")},
-    **{k: ("bevel-family", {"bevel_style": k, "axis_offset_mm": -9}, GUIDES, False)
+    **{k: ("bevel-family", {"bevel_style": k, "axis_offset_mm": -9}, PAIR, True)
        for k in ("oblique", "circular", "hypoid")},
+    "hypoid-positive": ("bevel-family", {"bevel_style": "hypoid"}, PAIR, True),
+    "oblique-left": ("bevel-family", {"bevel_style": "oblique", "trace_angle_deg": -30}, PAIR, True),
     "za": ("worm-family", {}, {"Wheel", "Worm ZA"}, True),
+    **{k: ("worm-family", {"worm_profile": k}, {"Wheel", f"Worm {k.upper()}"}, True)
+       for k in ("zn", "zi", "zk", "zc")},
+    "globoid": ("worm-family", {"worm_form": "globoid"}, {"Globoid worm", "Wheel"}, True),
+    "globoid-worm": ("worm-family", {"worm_form": "globoid", "worm_style": "worm"}, {"Globoid worm"}, False),
     "worm": ("worm-family", {"worm_style": "worm", "starts": 1, "worm_length_mm": 12},
              {"Worm ZA"}, False),
     "planetary": ("planetary-draft", {}, {"Sun", "Ring", "Carrier", "Planet 1", "Planet 2",
                                           "Planet 3"}, True),
-    "cycloidal": ("cycloidal-draft", {"ring_pins": 10, "output_pin_count": 4},
+    "cycloidal": ("cycloidal-draft", {"ring_pins": 10, "output_pin_count": 4,
+                                       "stator_style": "housing"},
                   {"Stator", "Eccentric", "Cycloid disk", "Output"}, True),
+    "cycloidal-pins": ("cycloidal-draft", {"ring_pins": 10, "output_pin_count": 4,
+                                            "stator_style": "pins"},
+                       {*(f"Stator pin {i}" for i in range(1, 11)),
+                        "Eccentric", "Cycloid disk", "Output"}, True),
 }
 
 
@@ -82,7 +92,7 @@ def check_za(path, scratch):
             "driven_angles_deg": angles}
 
 
-def check_case(archive, case):
+def check_case(archive, case, keep_models=None):
     entry, params, expected, coupled = CASES[case]
     with tempfile.TemporaryDirectory(prefix=f"gearlab-parity-{case}-") as tmp:
         scratch = Path(tmp)
@@ -114,6 +124,9 @@ def check_case(archive, case):
             captures.append(capture)
             if case == "za" and not preview:
                 physical_check = {"za_reopened": check_za(path, scratch)}
+            if not preview and keep_models is not None:
+                keep_models.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, keep_models / f"{case}.sc")
         preview, built = captures
         for k in ("features_sha256", "brep_sha256"):
             assert preview[k] == built[k], (case, k, preview[k], built[k])
@@ -131,6 +144,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--case", choices=CASES, action="append", help="Repeat to select cases")
+    parser.add_argument("--keep-models", type=Path, help="Directory retaining each Apply .sc model")
     args = parser.parse_args()
     for case in args.case or CASES:
-        print(json.dumps(check_case(args.archive.resolve(), case), ensure_ascii=False), flush=True)
+        print(json.dumps(check_case(args.archive.resolve(), case, args.keep_models), ensure_ascii=False), flush=True)

@@ -1,8 +1,10 @@
 //! Contact and trimmed wheel sections for a right-hand cylindrical ZA worm at 90 degrees.
 use crate::spur::{Invalid, invalid};
+use crate::worm_profile::{Kind as ProfileKind, Profile};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Cutter {
     pub pitch_radius: f64,
     pub axial_pitch: f64,
@@ -11,6 +13,7 @@ pub(super) struct Cutter {
     pub wheel_per_worm: f64,
     pub axial_pressure_angle_deg: f64,
     pub hob_half_width_extra: f64,
+    pub profile: Arc<Profile>,
 }
 
 #[derive(Debug)]
@@ -28,9 +31,29 @@ pub(super) struct WheelSection {
 }
 
 impl Cutter {
-    fn half_width(&self, radius: f64) -> f64 {
-        self.axial_pitch / 4.0 + self.hob_half_width_extra
-            - (radius - self.pitch_radius) * self.axial_pressure_angle_deg.to_radians().tan()
+    fn base_half_width(&self, radius: f64) -> Option<f64> {
+        if self.profile.kind() == ProfileKind::Za {
+            Some(
+                self.axial_pitch / 4.0
+                    - (radius - self.pitch_radius)
+                        * self.axial_pressure_angle_deg.to_radians().tan(),
+            )
+        } else {
+            self.profile.width(radius)
+        }
+    }
+
+    fn half_width(&self, radius: f64) -> Option<f64> {
+        Some(self.base_half_width(radius)? + self.hob_half_width_extra)
+    }
+
+    /// Positive flank slope `-H'(r)` at this radius.
+    fn flank_slope(&self, radius: f64) -> Option<f64> {
+        if self.profile.kind() == ProfileKind::Za {
+            Some(self.axial_pressure_angle_deg.to_radians().tan())
+        } else {
+            self.profile.slope(radius)
+        }
     }
 
     pub(super) fn transverse_outline(
@@ -40,8 +63,8 @@ impl Cutter {
         tip: f64,
     ) -> Option<Vec<[f64; 2]>> {
         let pitch = TAU / f64::from(starts);
-        let root_half = self.half_width(root) / self.lead_per_radian;
-        let tip_half = self.half_width(tip) / self.lead_per_radian;
+        let root_half = self.half_width(root)? / self.lead_per_radian;
+        let tip_half = self.half_width(tip)? / self.lead_per_radian;
         if !(0.0 < tip_half && tip_half < root_half && root_half < pitch / 2.0) {
             return None;
         }
@@ -54,14 +77,14 @@ impl Cutter {
             };
             for j in 0..=8 {
                 let r = root + (tip - root) * f64::from(j) / 8.0;
-                push(r, -self.half_width(r) / self.lead_per_radian);
+                push(r, -self.half_width(r)? / self.lead_per_radian);
             }
             for j in 1..8 {
                 push(tip, tip_half * (2.0 * f64::from(j) / 8.0 - 1.0));
             }
             for j in (0..=8).rev() {
                 let r = root + (tip - root) * f64::from(j) / 8.0;
-                push(r, self.half_width(r) / self.lead_per_radian);
+                push(r, self.half_width(r)? / self.lead_per_radian);
             }
             for j in 1..16 {
                 push(
@@ -76,7 +99,7 @@ impl Cutter {
     // Worm axis +Z; wheel axis +X at (0,a,0). The right-hand worm drives
     // +X at +starts/z2 in this frame, not at the cylindrical spur sign.
     pub(super) fn contact(&self, radius: f64, azimuth: f64, side: f64) -> Option<Contact> {
-        let slope = self.axial_pressure_angle_deg.to_radians().tan();
+        let slope = self.flank_slope(radius)?;
         let (s, c) = azimuth.sin_cos();
         let x = radius * c;
         let y = radius * s - self.center;
@@ -88,7 +111,7 @@ impl Cutter {
         }
         // n · (v_worm - v_wheel) = -r*h + q*(n_y*z - r*y).
         let z = radius * (h / q + y) / normal_y;
-        let tooth_half_width = self.half_width(radius);
+        let tooth_half_width = self.half_width(radius)?;
         let roll = azimuth - FRAC_PI_2 + (side * tooth_half_width - z) / h;
         let (s, c) = (q * roll).sin_cos();
         Some(Contact {
@@ -106,7 +129,15 @@ impl Cutter {
         wheel_root: f64,
         outer_radius: f64,
     ) -> Result<Vec<WheelSection>, Invalid> {
-        self.section_geometry(teeth, face_width, worm_length, worm_root, wheel_root, outer_radius, true)
+        self.section_geometry(
+            teeth,
+            face_width,
+            worm_length,
+            worm_root,
+            wheel_root,
+            outer_radius,
+            true,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -164,7 +195,6 @@ impl Cutter {
         let stations = stations.into_iter().map(|f| f * face_width);
         let mut sections = Vec::new();
         let h = self.lead_per_radian;
-        let slope = self.axial_pressure_angle_deg.to_radians().tan();
         for axial in stations {
             let tip = (self.center - (throat * throat - axial * axial).sqrt()).min(outer_radius);
             // Rotation about the wheel axis preserves y*y+z*z. For monotonicity
@@ -175,6 +205,7 @@ impl Cutter {
                 }
                 let along = ((r - axial) * (r + axial)).sqrt();
                 let y = along - self.center;
+                let slope = self.flank_slope(r).ok_or_else(bad_section)?;
                 let normal_y = side * slope * along - h * axial / r;
                 if normal_y.abs() <= 1e-10 * r {
                     return Err(bad_section());
@@ -190,8 +221,8 @@ impl Cutter {
                 let p = self.contact(r, azimuth, side).ok_or_else(bad_section)?;
                 let [_, y, z] = p.wheel_point;
                 let h = self.lead_per_radian;
-                let worm_z =
-                    h * (azimuth - FRAC_PI_2 - p.worm_roll_rad) + side * self.half_width(r);
+                let worm_z = h * (azimuth - FRAC_PI_2 - p.worm_roll_rad)
+                    + side * self.half_width(r).ok_or_else(bad_section)?;
                 Ok::<_, Invalid>((y.hypot(z), (-z).atan2(-y), worm_z.abs()))
             };
             // Reject a folded/singular branch rather than letting bisection select another flank.
@@ -201,7 +232,14 @@ impl Cutter {
                     let radius =
                         rho_squared(hob_min + (hob_max - hob_min) * f64::from(j) / 64.0, side)?;
                     if radius >= prev {
-                        return Err(bad_section());
+                        return Err(if self.profile.kind() == crate::worm_profile::Kind::Zc {
+                            invalid(
+                                "tool_arc_radius_mm",
+                                "Огибающая ZC имеет складку в рабочем интервале колеса. Увеличьте радиус кривизны дуги (ориентир — 100 мм и более) либо измените угол/подъём; уменьшение ширины венца не исправляет этот профиль.",
+                            )
+                        } else {
+                            bad_section()
+                        });
                     }
                     prev = radius;
                 }
@@ -299,8 +337,16 @@ impl Cutter {
     ) -> f64 {
         let throat = self.pitch_radius - self.axial_pitch / std::f64::consts::PI;
         let ok = |b: f64| {
-            self.section_geometry(teeth, b, f64::INFINITY, worm_root, wheel_root, outer_radius, false)
-                .is_ok()
+            self.section_geometry(
+                teeth,
+                b,
+                f64::INFINITY,
+                worm_root,
+                wheel_root,
+                outer_radius,
+                false,
+            )
+            .is_ok()
         };
         let (mut lo, mut hi) = (0.1, 2.0 * throat);
         if !ok(lo) {
@@ -332,6 +378,18 @@ mod tests {
             wheel_per_worm: 1.0 / 15.0,
             axial_pressure_angle_deg: 20.0,
             hob_half_width_extra: 0.0,
+            profile: Profile::new(
+                ProfileKind::Za,
+                3.0 * PI,
+                3.0,
+                22.0,
+                20.0,
+                18.0,
+                26.0,
+                80.0,
+                20.0,
+            )
+            .unwrap(),
         }
     }
 
@@ -341,7 +399,9 @@ mod tests {
             hob_half_width_extra: 0.08 * 3.0,
             ..fixture()
         };
-        let s = c.wheel_sections(30, 8.0, 25.0, 18.25, 41.25, 50.25).unwrap();
+        let s = c
+            .wheel_sections(30, 8.0, 25.0, 18.25, 41.25, 50.25)
+            .unwrap();
         assert!((s[2].tip_radius - 48.0).abs() < 1e-12);
         assert!(s[0].tip_radius > s[2].tip_radius);
         assert!((s[0].active_root_radius - s[4].active_root_radius).abs() < 1e-10);

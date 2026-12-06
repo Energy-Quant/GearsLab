@@ -37,7 +37,7 @@ def check(archive, scratch):
         json.dumps({**base, "params": {**teeth, "build_mode": "attached"}}), reject="баз")
     cli("--plugins-dir", scratch, "--keep-plugin-approvals", "exec", "plugin.run",
         json.dumps({**base, "entry": "bevel-family",
-                    "params": {"bevel_style": "hypoid", "build_mode": "attached"}}), reject="без рабочих зубьев")
+                    "params": {"bevel_style": "hypoid", "build_mode": "attached"}}), reject="баз")
     opened, doc = run(scratch, "launcher-preview", [
         step("plugin.run", **{**base, "entry": "new-cylindrical"}, params={}, preview=True),
         step("document.inspect", bodies="names", timeline="summary"),

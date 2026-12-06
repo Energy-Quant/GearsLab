@@ -43,12 +43,3 @@ pub(super) fn section(
     host("sketch.finish", json!({}))?;
     Ok(())
 }
-
-pub(super) fn member(name: &str) -> Result<u64, PluginError> {
-    host(
-        "component.create",
-        json!({"parent":0,"activate":true,"grounded":false,"name":format!("Layout {name}")}),
-    )?["occurrence"]
-        .as_u64()
-        .ok_or_else(|| PluginError::Trap(format!("Layout {name}: no occurrence")))
-}

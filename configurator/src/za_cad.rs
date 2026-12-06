@@ -1,9 +1,10 @@
 use crate::{
     PluginError, Progress, field, host, invalid, make_motion_link, move_placed_occurrence, preview,
-    reference, za,
+    reference, worm_profile, za,
 };
 use serde_json::{Value, json};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use worm_profile::Kind as ProfileKind;
 
 fn new_member(name: &str) -> Result<u64, PluginError> {
     host(
@@ -14,7 +15,7 @@ fn new_member(name: &str) -> Result<u64, PluginError> {
         .ok_or_else(|| PluginError::Trap(format!("{name} has no occurrence")))
 }
 
-fn build_wheel(
+pub(super) fn build_wheel(
     sections: &[za::WheelSection],
     shoulder_radius: f64,
     face_width: f64,
@@ -38,7 +39,7 @@ fn build_wheel(
     }
     host(
         "solid.loft",
-        json!({"sections":profiles,"operation":"new","name":"ZA wheel envelope loft","body_name":"Wheel"}),
+        json!({"sections":profiles,"operation":"new","name":"worm wheel envelope loft","body_name":"Wheel"}),
     )?;
     // A smooth loft can bulge past a clipped end station. Enforce the selected
     // blank OD on the actual solid. Clear the ends axially to keep both planes.
@@ -46,7 +47,7 @@ fn build_wheel(
         host(
             "solid.cylinder",
             json!({"radius":outer_radius,"height":face_width+2.0,"base":[0,0,-face_width/2.0-1.0],
-                   "name":"ZA wheel outside diameter","operation":"intersect","targets":["Wheel"]}),
+                   "name":"worm wheel outside diameter","operation":"intersect","targets":["Wheel"]}),
         )?;
     }
     // Blank beyond the toothed band: plain shoulders at the wheel root diameter. They carry
@@ -54,8 +55,8 @@ fn build_wheel(
     let shoulder = (blank_width - face_width) / 2.0;
     if shoulder > 1e-6 {
         for (name, z) in [
-            ("ZA wheel blank shoulder 1", -blank_width / 2.0),
-            ("ZA wheel blank shoulder 2", face_width / 2.0),
+            ("worm wheel blank shoulder 1", -blank_width / 2.0),
+            ("worm wheel blank shoulder 2", face_width / 2.0),
         ] {
             host(
                 "solid.cylinder",
@@ -67,6 +68,8 @@ fn build_wheel(
 }
 
 pub(super) struct Prepared {
+    profile_kind: ProfileKind,
+    worm_body: String,
     length: f64,
     cutter: za::Cutter,
     starts: u32,
@@ -101,14 +104,41 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     let root = diameters("root_diameters_mm", 0);
     let wheel_root = diameters("root_diameters_mm", 1);
     let tip = report["worm_tip_diameter_mm"].as_f64().unwrap() / 2.0;
+    if v["worm_form"].as_str().unwrap_or("cylindrical") != "cylindrical" {
+        return Err(field(invalid(
+            "worm_form",
+            "Внутренний построитель ZA получил нецилиндрическую форму.",
+        )));
+    }
+    let profile_kind =
+        ProfileKind::parse(v.get("worm_profile").and_then(Value::as_str)).map_err(field)?;
+    let tool_diameter = reference::number(v, "tool_diameter_mm", 80.0).map_err(field)?;
+    let tool_arc = reference::number(v, "tool_arc_radius_mm", 100.0).map_err(field)?;
+    let axial_pitch = report["axial_pitch_mm"].as_f64().unwrap();
+    let lead_per_radian = report["lead_mm"].as_f64().unwrap() / TAU;
+    let center = report["center_mm"].as_f64().unwrap();
+    let hob_max = (center - wheel_root).max(tip);
+    let profile = worm_profile::Profile::new(
+        profile_kind,
+        axial_pitch,
+        lead_per_radian,
+        pitch_radius,
+        axial_pressure_angle,
+        root,
+        hob_max,
+        tool_diameter,
+        tool_arc,
+    )
+    .map_err(field)?;
     let cutter = za::Cutter {
         pitch_radius,
-        axial_pitch: report["axial_pitch_mm"].as_f64().unwrap(),
-        lead_per_radian: report["lead_mm"].as_f64().unwrap() / TAU,
-        center: report["center_mm"].as_f64().unwrap(),
+        axial_pitch,
+        lead_per_radian,
+        center,
         wheel_per_worm: 1.0 / report["ratio"].as_f64().unwrap(),
         axial_pressure_angle_deg: axial_pressure_angle,
         hob_half_width_extra: 0.0,
+        profile,
     };
     let starts = report["input"]["starts"].as_u64().unwrap() as u32;
     if !(1..=4).contains(&starts) {
@@ -148,11 +178,18 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     } else {
         None
     };
+    let profile_id = profile_kind.id();
     report["type"] = json!(if pair {
-        "cylindrical_worm_za_pair"
+        format!("cylindrical_worm_{profile_id}_pair")
     } else {
-        "cylindrical_worm_za_draft"
+        format!("cylindrical_worm_{profile_id}_draft")
     });
+    report["input"]["worm_form"] = json!("cylindrical");
+    report["input"]["worm_profile"] = json!(profile_id);
+    report["worm_profile"] = json!(profile_kind.code());
+    if matches!(profile_kind, ProfileKind::Zk | ProfileKind::Zc) {
+        report["tool"] = json!({"type":if profile_kind==ProfileKind::Zk {"double_cone_rotary"}else{"convex_circular_rotary"},"diameter_mm":tool_diameter,"arc_radius_mm":(profile_kind==ProfileKind::Zc).then_some(tool_arc),"nominal_normal_angle_deg":report["normal_pressure_angle_deg"],"axial_angle_exactness":"nominal_tool_angle_not_claimed_exact_axial_pressure"});
+    }
     report["input"]["worm_length_mm"] = json!(length);
     let mut sections = None;
     let mut blank_width = 0.0;
@@ -172,7 +209,7 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         let allowance = 0.08 * m;
         let hob = za::Cutter {
             hob_half_width_extra: allowance,
-            ..cutter
+            ..cutter.clone()
         };
         // GOST 19650-97, table 2, item 18: d_ae2 <= d_a2 + 6m/(z1 + 2) for ZA worms. The upper
         // limit is the blank's outer cylinder; zero wheel shift keeps d_a2 the throat diameter.
@@ -199,7 +236,9 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         report["input"]["wheel_blank_width_mm"] = json!(blank);
         report["wheel_blank_width_mm"] = json!(blank_width);
         report["wheel_outer_diameter_mm"] = json!(outer_diameter);
-        report["wheel_outer_diameter_basis"] = json!(if gost {
+        report["wheel_outer_diameter_basis"] = json!(if profile_kind != ProfileKind::Za {
+            "selected_blank_trim_design_choice_not_profile_standard"
+        } else if gost {
             "gost_19650_97_table2_item18_upper_limit_za_k2"
         } else {
             "selected_blank_trim_gost_19650_formula_not_a_khk_norm"
@@ -227,7 +266,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
             }
         }
     }
-    report["profile_method"] = json!("za_right_hand_archimedean_v1");
+    report["profile_method"] = json!(match profile_kind {
+        ProfileKind::Za => "za_right_hand_archimedean_v1".to_owned(),
+        other => format!("{}_right_hand_form_class_numeric_v1", other.id()),
+    });
     report["wheel_geometry_generated"] = json!(false);
     if pair {
         report["tooth_contact_validated"] = json!(false);
@@ -244,6 +286,8 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         .map(|[x, y]| [c * x - s * y, s * x + c * y])
         .collect();
     Ok(Prepared {
+        profile_kind,
+        worm_body: format!("Worm {}", profile_kind.code()),
         length,
         cutter,
         starts,
@@ -268,8 +312,14 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     let parts = crate::workflow::parts(v);
     let prepared = prepare(v, &mut report, pair)?;
     let is_preview = preview::active()?;
-    crate::workflow::guard(v, &["Worm ZA", "Worm", "Wheel"], is_preview)?;
+    crate::workflow::guard(
+        v,
+        &[prepared.worm_body.as_str(), "Worm", "Wheel"],
+        is_preview,
+    )?;
     let Prepared {
+        profile_kind,
+        worm_body,
         length,
         cutter,
         starts,
@@ -313,7 +363,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     let z = -length / 2.0;
     host(
         "sketch.create",
-        json!({"plane":"XY","offset":z,"name":"ZA transverse section"}),
+        json!({"plane":"XY","offset":z,"name":format!("{} transverse section",profile_kind.code())}),
     )?;
     host(
         "sketch.line",
@@ -322,13 +372,13 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     host("sketch.finish", json!({}))?;
     host(
         "sketch.create",
-        json!({"plane":{"origin":[0,0,z],"x_dir":[1,0,0],"y_dir":[0,0,1]},"frame":"component","name":"ZA worm axis"}),
+        json!({"plane":{"origin":[0,0,z],"x_dir":[1,0,0],"y_dir":[0,0,1]},"frame":"component","name":format!("{} worm axis",profile_kind.code())}),
     )?;
     host("sketch.line", json!({"points":[[0,0],[0,length]]}))?;
     host("sketch.finish", json!({}))?;
     host(
         "solid.sweep",
-        json!({"sketch":"ZA transverse section","path_sketch":"ZA worm axis","path":["l1"],"twist":twist,"operation":"new","name":"ZA screw surface","body_name":"Worm ZA"}),
+        json!({"sketch":format!("{} transverse section",profile_kind.code()),"path_sketch":format!("{} worm axis",profile_kind.code()),"path":["l1"],"twist":twist,"operation":"new","name":format!("{} screw surface",profile_kind.code()),"body_name":worm_body}),
     )?;
     progress.complete(if pair {
         "колесо"
@@ -339,9 +389,10 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         return preview::finish(report, &mut progress);
     }
     if let (Some(worm_id), Some(ref sections)) = (worm_occurrence, sections) {
-        let outer_radius = report["wheel_outer_diameter_mm"].as_f64().ok_or_else(|| {
-            PluginError::Trap("Missing ZA wheel blank outside diameter".into())
-        })? / 2.0;
+        let outer_radius = report["wheel_outer_diameter_mm"]
+            .as_f64()
+            .ok_or_else(|| PluginError::Trap("Missing ZA wheel blank outside diameter".into()))?
+            / 2.0;
         let wheel_id = build_wheel(sections, wheel_root, face_width, blank_width, outer_radius)?;
         progress.complete("компоновка");
         host("component.activate", json!({"component":0}))?;
@@ -366,7 +417,11 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
                 Some(att) => {
                     let mounts = att.mounts()?;
                     let world = |(p, a): ([f64; 3], [f64; 3])| (att.point(p), att.direction(a));
-                    ([mounts[0], mounts[1]], world(worm_shaft), world(wheel_shaft))
+                    (
+                        [mounts[0], mounts[1]],
+                        world(worm_shaft),
+                        world(wheel_shaft),
+                    )
                 }
                 None => ([0, 0], worm_shaft, wheel_shaft),
             };
@@ -384,7 +439,11 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         progress.complete("проверка");
     }
     {
-        let names: &[&str] = if pair { &["Worm ZA", "Wheel"] } else { &["Worm ZA"] };
+        let names: Vec<&str> = if pair {
+            vec![worm_body.as_str(), "Wheel"]
+        } else {
+            vec![worm_body.as_str()]
+        };
         let m = host("inspect.measure", json!({"bodies":names}))?;
         let bodies = m["bodies"].as_array().map_or(&[][..], Vec::as_slice);
         let valid = names.iter().all(|name| {

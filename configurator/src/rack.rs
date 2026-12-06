@@ -87,7 +87,7 @@ impl Rack {
             ));
         }
         let teeth = whole("rack_teeth", 24.0, 4.0, 400.0)?;
-        let width = number("width_mm", 10.0, 1.0, 100.0)?;
+        let width = number("width_mm", 10.0, 1.0, crate::MAX_FACE_WIDTH_MM)?;
         let backlash = number("backlash_mm", 0.0, 0.0, 2.0)?;
         let back = match number("rack_back_mm", 0.0, 0.0, 200.0)? {
             0.0 => 2.5 * m,
