@@ -3,6 +3,10 @@
 use crate::spur::{Input, Invalid, Solved, invalid, pick_teeth_on, solve, solve_transverse};
 use std::f64::consts::PI;
 
+#[path = "herringbone.rs"]
+mod herringbone;
+pub(crate) use herringbone::{stage_count, twisted_outline};
+
 pub const HELICAL_METHOD: &str = "normal_system_unshifted_parallel_helicoids_v1";
 
 #[derive(Clone, Copy, Debug)]

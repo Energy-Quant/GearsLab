@@ -1,17 +1,73 @@
-//! Docked launcher and one-shot axis measurement actions.
+//! Ribbon command launchers and axis measurement/binding actions.
 
 use serde_json::{Value, json};
 
 use crate::craft::plugin::forms;
-use crate::craft::plugin::types::{Datum, PluginError, Value as UiValue};
-use crate::craft::plugin::ui;
+use crate::craft::plugin::types::PluginError;
 use crate::{axes, design_token, host};
 
-fn center_datum(value: String) -> Datum {
-    Datum {
-        path: "/result/center".into(),
-        value: UiValue::Text(value),
+fn selection() -> Result<Value, PluginError> {
+    host("selection.get", json!({"detail":true}))
+}
+
+fn field_selection() -> Result<Value, PluginError> {
+    // Dialog hooks are read-only; selection.get is an edit command on SolidCraft 0.52.
+    let document = host("document.inspect", json!({"bodies":false,"timeline":false}))?;
+    let Some([first, second]) = document["selection"].as_array().map(Vec::as_slice) else {
+        return Ok(json!({"items":[]}));
+    };
+    let mut supports = Vec::with_capacity(2);
+    for item in [first, second] {
+        if !matches!(item["type"].as_str(), Some("axis" | "face" | "edge")) {
+            supports.push(Value::Null);
+            continue;
+        }
+        // Measuring separately keeps the supporting lines, not the 3D distance between picks.
+        let measured = host("inspect.measure", json!({"items":[item]}))?;
+        let m = &measured["items"][0];
+        supports.push(match (m["type"].as_str(), m["round"].as_str()) {
+            (Some("axis"), _) => m.clone(),
+            (Some("face"), Some("cylinder")) => json!({"type":"face","surface":{"type":"cylinder","origin":m["center"],"axis":m["axis"]}}),
+            (Some("edge"), Some(curve @ ("circle" | "arc"))) => json!({"type":"edge","curve":curve,"center":m["center"],"axis":m["axis"]}),
+            _ => Value::Null,
+        });
     }
+    Ok(json!({"items":supports}))
+}
+
+pub(crate) fn axis_fields() -> Result<String, PluginError> {
+    let (value, hint) = match axes::parallel_center(&field_selection()?) {
+        Ok(center) => (
+            format!("{center:.3} мм"),
+            "Первая опора — шестерня, вторая — колесо.".to_owned(),
+        ),
+        Err(error) => ("—".to_owned(), error.message),
+    };
+    Ok(json!({"axis_result":{"value":value,"hint":hint}}).to_string())
+}
+
+fn axis_tools(params: &str) -> Result<String, PluginError> {
+    let input: Value =
+        serde_json::from_str(params).map_err(|e| PluginError::Trap(e.to_string()))?;
+    let selected = selection()?;
+    let center = axes::parallel_center(&selected).map_err(crate::field)?;
+    let mut values = json!({"layout":"center","center_mm":center});
+    match input["action"].as_str().unwrap_or("bind") {
+        "bind" => {
+            let binding =
+                axes::Binding::capture(&selected, design_token()?).map_err(crate::field)?;
+            values["axis_binding"] = json!(binding.encode());
+        }
+        "calculate" => {}
+        _ => {
+            return Err(crate::field(crate::spur::invalid(
+                "action",
+                "Неизвестный режим работы с осями.",
+            )));
+        }
+    }
+    forms::open("spur", &values.to_string())?;
+    Ok(json!({"ok":true,"center_mm":center}).to_string())
 }
 
 pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
@@ -20,16 +76,12 @@ pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
             forms::open("spur", "{}")?;
             Ok("{}".into())
         }
+        "axis-tools" => axis_tools(params),
         "measure-axes" | "configure-from-axes" => {
-            let center = axes::parallel_center(&host("selection.get", json!({"detail":true}))?);
+            let center = axes::parallel_center(&selection()?);
             match center {
-                Err(err) => {
-                    ui::set_data("gearlab", &[center_datum(err.message.clone())])?;
-                    // Return success with explicit failure so the panel does not keep old results.
-                    Ok(json!({"ok":false,"reason":err.message}).to_string())
-                }
+                Err(err) => Ok(json!({"ok":false,"reason":err.message}).to_string()),
                 Ok(center) => {
-                    ui::set_data("gearlab", &[center_datum(format!("{center:.6} мм"))])?;
                     if entry == "configure-from-axes" {
                         forms::open(
                             "spur",
@@ -44,22 +96,12 @@ pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
             let input: Value =
                 serde_json::from_str(params).map_err(|e| PluginError::Trap(e.to_string()))?;
             let capture_only = input["capture_only"].as_bool() == Some(true);
-            let captured = axes::Binding::capture(
-                &host("selection.get", json!({"detail":true}))?,
-                design_token()?,
-            )
-            .and_then(|binding| binding.parallel().map(|placement| (binding, placement)));
+            let captured = axes::Binding::capture(&selection()?, design_token()?)
+                .and_then(|binding| binding.parallel().map(|placement| (binding, placement)));
             match captured {
-                Err(err) => {
-                    ui::set_data("gearlab", &[center_datum(err.message.clone())])?;
-                    Ok(json!({"ok":false,"reason":err.message}).to_string())
-                }
+                Err(err) => Ok(json!({"ok":false,"reason":err.message}).to_string()),
                 Ok((binding, placement)) => {
                     let params = json!({"layout":"center","center_mm":placement.center,"axis_binding":binding.encode()});
-                    ui::set_data(
-                        "gearlab",
-                        &[center_datum(format!("{:.6} мм", placement.center))],
-                    )?;
                     if !capture_only {
                         forms::open("spur", &params.to_string())?;
                     }

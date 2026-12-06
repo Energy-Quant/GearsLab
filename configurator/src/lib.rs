@@ -1,23 +1,64 @@
+mod playback;
+mod attachment;
 mod axes;
+mod bevel;
+mod bevel_cad;
 mod cylindrical;
+mod epicyclic;
+mod epicyclic_cad;
+mod globoid;
+mod globoid_cad;
 mod materials;
 mod panel;
+mod preview;
+mod rack;
+mod reference;
+mod spatial_layout;
 mod spur;
+mod standards;
 mod strength;
+mod workflow;
+mod worm;
+mod worm_profile;
+mod za;
+mod za_cad;
 
-wit_bindgen::generate!({ path: "../spike/wit", world: "panel-dialog-plugin" });
+wit_bindgen::generate!({ path: "../spike/wit", world: "command-dialog-plugin" });
 
 use craft::plugin::types::{FieldFailure, PluginError};
 use craft::plugin::{commands, design_state};
 use cylindrical::{Helix, Kind, nominal_normal_force, solve_pair};
-use exports::craft::plugin::{dialog_provider, entry, ui_provider};
+use exports::craft::plugin::{dialog_provider, entry};
 use materials::{Material, Properties, StaticEstimate};
 use serde_json::{Value, json};
 use spur::{Gear, Input, Invalid, Layout, Solved, invalid};
 use std::f64::consts::{PI, TAU};
 use strength::{Assessment, Case, Status};
 
+const MAX_FACE_WIDTH_MM: f64 = 160.0;
+
 struct Configurator;
+
+pub(crate) struct Progress {
+    done: u16,
+    total: u16,
+}
+
+impl Progress {
+    pub(crate) fn new(total: u16, first: &str) -> Self {
+        crate::craft::plugin::control::progress(0.0, &format!("0% · {first}"));
+        Self { done: 0, total }
+    }
+
+    pub(crate) fn complete(&mut self, next: &str) {
+        self.done += 1;
+        let percent = 100 * self.done / self.total;
+        crate::craft::plugin::control::progress(
+            f32::from(self.done) / f32::from(self.total),
+            &format!("{percent}% · {next}"),
+        );
+    }
+}
 
 fn read(value: &Value) -> Result<Input, Invalid> {
     let number = |key: &'static str, default: f64, min: f64, max: f64| {
@@ -71,7 +112,7 @@ fn read(value: &Value) -> Result<Input, Invalid> {
         angle_deg,
         addendum,
         clearance,
-        width: number("width_mm", 10.0, 1.0, 100.0)?,
+        width: number("width_mm", 10.0, 1.0, MAX_FACE_WIDTH_MM)?,
         backlash: number("backlash_mm", 0.0, 0.0, 2.0)?,
         torque: if value["with_load"].as_bool() == Some(true) {
             Some(number("torque_nm", 0.0, 0.0001, 100_000.0)?)
@@ -120,7 +161,7 @@ fn read_kind(v: &Value) -> Result<Kind, Invalid> {
             gap_mm: if kind == Some("herringbone") {
                 0.0
             } else {
-                number("center_gap_mm", 2.0, 0.5, 98.0)?
+                number("center_gap_mm", 2.0, 0.5, MAX_FACE_WIDTH_MM - 2.0)?
             },
         }
     })
@@ -141,6 +182,7 @@ fn design_token() -> Result<Value, PluginError> {
 
 fn binding(v: &Value) -> Result<Option<axes::Binding>, Invalid> {
     v.get("axis_binding")
+        .filter(|raw| *raw != "")
         .map(|v| axes::Binding::decode(v.as_str().unwrap_or_default()))
         .transpose()
 }
@@ -603,6 +645,21 @@ fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String 
 
 impl dialog_provider::Guest for Configurator {
     fn update_fields(work: String, params: String) -> Result<String, PluginError> {
+        if workflow::target(&work).is_some() {
+            return workflow::launcher_fields(&params);
+        }
+        if work == "axis-tools" {
+            return panel::axis_fields();
+        }
+        if epicyclic_cad::handles(&work) {
+            return workflow::hide_context(&work, epicyclic_cad::fields(&work, &params)?);
+        }
+        if rack::handles(&work) {
+            return workflow::hide_context(&work, rack::fields(&work, &params)?);
+        }
+        if reference::handles(&work) {
+            return workflow::hide_context(&work, reference::fields(&work, &params)?);
+        }
         let value = parse(&work, &params)?;
         let mut patch = match calculate(&value) {
             Ok(study) => {
@@ -658,12 +715,15 @@ impl dialog_provider::Guest for Configurator {
                 });
                 let (summary, hint) = dialog_strength_status(&study);
                 let material_hints = study.steel.map(|s| s.pair.map(material_hint));
-                let mut geometry_result = json!({"value": format!("{} / {} · i={:.4}", design.pinion.z, design.wheel.z, design.ratio)});
-                if study.helix.as_ref().is_some_and(|h| h.gap_mm == Some(0.0)) {
-                    geometry_result["hint"] = json!(
-                        "Цельный шеврон строится только по кнопке запуска: соединение венцов может занять несколько минут. Расчёт обновляется сразу."
-                    );
-                }
+                let geometry_hint = format!(
+                    "Межосевое a = {:.3} мм. Предпросмотр показывает те же зубья, что и построение, без сопряжений и записи в документ.",
+                    design.center
+                );
+                let geometry_result = json!({
+                    "value": format!("{}/{} · i={:.3}", design.pinion.z, design.wheel.z, design.ratio),
+                    "hint": geometry_hint
+                });
+                let width_coefficient = input.width / design.center;
                 json!({
                     "geometry_result": geometry_result,
                     "center_result": {"value": format!("{:.3} мм", design.center)},
@@ -677,7 +737,7 @@ impl dialog_provider::Guest for Configurator {
                     "axial_result": {"value": axial.0, "hint": axial.1},
                     "radial_result": {"value": design.forces.as_ref().map_or_else(|| "—".into(), |f| format!("{:.1} Н", f.radial))},
                     "normal_result": {"value": normal.0, "hint": normal.1},
-                    "width_mm": {"hint": format!("При этой ширине b/m={:.2}. Большая ширина при той же силе снижает Ft/b, но усилия по ширине могут распределяться неравномерно.", input.width / input.module)},
+                    "width_mm": {"hint": format!("b/m = {:.2}; b/a = {width_coefficient:.3}. Для типовых редукторов см. ряд ГОСТ 2185-66, п. 4.", input.width / input.module)},
                     "strength_status": {"value": summary, "hint": hint},
                     "material_pinion": {"hint": material_hints.as_ref().map_or("Выберите марку и состояние заготовки.", |h| h[0].as_str())},
                     "material_wheel": {"hint": material_hints.as_ref().map_or("По умолчанию материал как у шестерни.", |h| h[1].as_str())},
@@ -725,11 +785,11 @@ impl dialog_provider::Guest for Configurator {
             patch["material_mode"] = json!({"value":"catalog"});
         }
         patch["axis_binding"] = json!({"visible":false});
-        if value.get("axis_binding").is_some() {
+        if value.get("axis_binding").is_some_and(|raw| raw != "") {
             patch["layout"] = json!({"enabled":false});
             patch["center_mm"] = json!({"enabled":false,"hint":"Расстояние измерено между выбранными осями; первая опора — шестерня, вторая — колесо."});
         }
-        Ok(patch.to_string())
+        workflow::hide_context(&work, patch.to_string())
     }
 }
 
@@ -806,50 +866,33 @@ fn model_helix(
     role: &str,
     gear: Gear,
     alpha: f64,
-    x: f64,
     phase: f64,
     sections: [Option<cylindrical::Section>; 2],
     gap: Option<f64>,
+    progress: &Progress,
 ) -> Result<(), PluginError> {
-    if let Some(gap) = gap.filter(|gap| *gap > 0.0) {
-        let start = sections[0].unwrap().length_mm;
-        host(
-            "solid.cylinder",
-            json!({"radius":0.95*gear.root,"height":gap+0.2,"base":[x,0.0,start-0.1],"name":format!("{role} central relief"),"body_name":role}),
-        )?;
-    }
-    for (i, s) in sections.into_iter().flatten().enumerate() {
-        let profile = format!("{role} outline {}", i + 1);
-        let path = format!("{role} axis {}", i + 1);
-        profile_section(&profile, gear, alpha, x, s.start_mm, phase + s.phase_rad)?;
-        host(
-            "sketch.create",
-            json!({"plane":{"origin":[x,0.0,s.start_mm],"x_dir":[1,0,0],"y_dir":[0,0,1]},"frame":"component","name":path}),
-        )?;
-        host(
-            "sketch.line",
-            json!({"points":[[0.0,0.0],[0.0,s.length_mm]]}),
-        )?;
-        host("sketch.finish", json!({}))?;
-        let mut sweep = json!({"sketch":profile,"path_sketch":path,"path":["l1"],"twist":s.turn_deg,"name":format!("{role} helical face {}",i+1)});
-        if gap.is_some_and(|gap| gap > 0.0 || i > 0) {
-            sweep["operation"] = json!("join");
-            sweep["targets"] = json!([role]);
-        } else {
-            sweep["operation"] = json!("new");
-            sweep["body_name"] = json!(role);
-        }
-        host("solid.sweep", sweep)?;
-    }
-    Ok(())
+    let relief = gap.filter(|g| *g > 0.0).map(|_| 0.95 * gear.root);
+    let count = cylindrical::stage_count(sections[1].is_some(), relief.is_some());
+    let mut completed = 0;
+    cylindrical::twisted_outline(
+        role, &outline(gear, alpha, 0.0, phase), None, sections, relief, |label| {
+            let done = progress.done * count + completed;
+            let total = progress.total * count;
+            let part = if role == "Pinion" { "шестерня" } else { "колесо" };
+            crate::craft::plugin::control::progress(
+                f32::from(done) / f32::from(total),
+                &format!("{}% · {part}: {label}", 100 * done / total),
+            );
+            completed += 1;
+        },
+    )
 }
 
 fn model_member(
     role: &str,
     study: &Study,
     index: usize,
-    x: f64,
-    phase: f64,
+    progress: &Progress,
 ) -> Result<(), PluginError> {
     let gear = if index == 0 {
         study.design.pinion
@@ -861,13 +904,13 @@ fn model_member(
             role,
             gear,
             study.design.alpha,
-            x,
-            phase,
+            0.0,
             helix.sections[index],
             helix.gap_mm,
+            progress,
         )
     } else {
-        model_body(role, gear, &study.design, x, phase, study.input.width)
+        model_body(role, gear, &study.design, 0.0, 0.0, study.input.width)
     }
 }
 
@@ -912,16 +955,32 @@ fn validate_axis_target() -> Result<(), PluginError> {
     Ok(())
 }
 
-fn move_placed_occurrence(
-    occurrence: u64,
-    matrix: axes::Matrix,
-    move_grounded: bool,
-) -> Result<(), PluginError> {
-    let mut payload = json!({"occurrence":occurrence,"space":"world","to_matrix":matrix});
-    if move_grounded {
-        payload["move_grounded"] = json!(true);
+fn blank_document(doc: &Value) -> bool {
+    doc["dirty"].as_bool() == Some(false)
+        && ["bodies", "timeline", "sketches", "params"]
+            .iter()
+            .all(|key| doc[*key].as_array().is_some_and(Vec::is_empty))
+}
+
+fn require_blank_document() -> Result<(), PluginError> {
+    let doc = host(
+        "document.inspect",
+        json!({"bodies":"names","timeline":"summary"}),
+    )?;
+    if !blank_document(&doc) {
+        return Err(field(invalid(
+            "document",
+            "Для черновика пары откройте новый пустой документ.",
+        )));
     }
-    let reply = host("occurrence.move", payload)?;
+    Ok(())
+}
+
+fn move_placed_occurrence(occurrence: u64, matrix: axes::Matrix) -> Result<(), PluginError> {
+    let reply = host(
+        "occurrence.move",
+        json!({"occurrence":occurrence,"space":"world","to_matrix":matrix}),
+    )?;
     let warned = reply
         .get("warning")
         .is_some_and(|warning| !warning.is_null());
@@ -937,16 +996,108 @@ fn move_placed_occurrence(
     Ok(())
 }
 
+fn frame_of_placement(
+    placement: Option<axes::Matrix>,
+    default_center: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    placement.map_or((default_center, [0.0, 0.0, 1.0]), |m| {
+        ([m[0][3], m[1][3], m[2][3]], [m[0][2], m[1][2], m[2][2]])
+    })
+}
+
+fn require_clean_joint(reply: &Value, what: &str) -> Result<(), PluginError> {
+    if reply["errors"].as_array().is_some_and(Vec::is_empty)
+        && reply["conflicts"].as_array().is_some_and(Vec::is_empty)
+    {
+        Ok(())
+    } else {
+        Err(PluginError::Trap(format!(
+            "{what} was created with errors or conflicts: {reply}"
+        )))
+    }
+}
+
+fn make_motion_link(
+    pinion: (&str, u64, [f64; 3], [f64; 3]),
+    wheel: (&str, u64, [f64; 3], [f64; 3]),
+    pitch_radii: [f64; 2],
+    reverse: bool,
+    parents: [u64; 2],
+) -> Result<(), PluginError> {
+    let (pinion_name, pinion_occurrence, pinion_center, pinion_axis) = pinion;
+    let (wheel_name, wheel_occurrence, wheel_center, wheel_axis) = wheel;
+    let [ra, rb] = pitch_radii;
+    let shaft = |name: &str, parent, occurrence, center, axis| {
+        host(
+            "joint.as_built",
+            json!({"type":"revolute","name":name,"a":parent,"b":occurrence,
+                "at":{"occurrence":occurrence,"point":center,"z":axis},"quiet":true}),
+        )
+    };
+    let pinion_joint = shaft(pinion_name, parents[0], pinion_occurrence, pinion_center, pinion_axis)?;
+    require_clean_joint(&pinion_joint, &format!("{pinion_name} joint"))?;
+    let wheel_joint = shaft(wheel_name, parents[1], wheel_occurrence, wheel_center, wheel_axis)?;
+    require_clean_joint(&wheel_joint, &format!("{wheel_name} joint"))?;
+    let pinion_joint = pinion_joint["joint"]
+        .as_u64()
+        .ok_or_else(|| PluginError::Trap(format!("{pinion_name} joint has no id")))?;
+    let wheel_joint = wheel_joint["joint"]
+        .as_u64()
+        .ok_or_else(|| PluginError::Trap(format!("{wheel_name} joint has no id")))?;
+    let link = host(
+        "joint.gear",
+        json!({"a":pinion_joint,"b":wheel_joint,
+            "ra":ra,"rb":rb,"reverse":reverse,"quiet":true}),
+    )?;
+    require_clean_joint(&link, "Gear motion link")?;
+    let expected = if reverse { ra / rb } else { -ra / rb };
+    if !link["ratio"]
+        .as_f64()
+        .is_some_and(|ratio| (ratio - expected).abs() <= 1e-9)
+    {
+        return Err(PluginError::Trap(format!(
+            "gear motion link ratio differs from the pitch radii: {link}"
+        )));
+    }
+    Ok(())
+}
+
+fn model_kinematics(
+    pinion: (u64, [f64; 3], [f64; 3]),
+    wheel: (u64, [f64; 3], [f64; 3]),
+    pitch_radii: [f64; 2],
+    parents: [u64; 2],
+) -> Result<(), PluginError> {
+    let (pinion_occurrence, pinion_center, pinion_axis) = pinion;
+    let (wheel_occurrence, wheel_center, wheel_axis) = wheel;
+    make_motion_link(
+        (
+            "Pinion shaft",
+            pinion_occurrence,
+            pinion_center,
+            pinion_axis,
+        ),
+        ("Wheel shaft", wheel_occurrence, wheel_center, wheel_axis),
+        pitch_radii,
+        false,
+        parents,
+    )
+}
+
 fn model_components(
     study: &Study,
     phase: f64,
     placement: Option<[axes::Matrix; 2]>,
+    skip_joints: bool,
+    attachment: Option<&attachment::Attachment>,
+    progress: &mut Progress,
 ) -> Result<(), PluginError> {
     let pinion = host(
         "component.create",
-        json!({"name":"Pinion","parent":0,"activate":true,"grounded":true}),
+        json!({"name":"Pinion","parent":0,"activate":true,"grounded":false}),
     )?;
-    model_member("Pinion", study, 0, 0.0, 0.0)?;
+    model_member("Pinion", study, 0, progress)?;
+    progress.complete("колесо");
     let wheel = host(
         "component.create",
         json!({"name":"Wheel","parent":0,"activate":true,"grounded":false}),
@@ -957,16 +1108,37 @@ fn model_components(
     let wheel_occurrence = wheel["occurrence"]
         .as_u64()
         .ok_or_else(|| PluginError::Trap("Wheel component has no occurrence".into()))?;
-    model_member("Wheel", study, 1, 0.0, 0.0)?;
+    model_member("Wheel", study, 1, progress)?;
+    progress.complete("компоновка");
     host("component.activate", json!({"component":0}))?;
     if let Some(matrices) = placement {
-        move_placed_occurrence(pinion_occurrence, matrices[0], true)?;
-        move_placed_occurrence(wheel_occurrence, matrices[1], false)?;
+        move_placed_occurrence(pinion_occurrence, matrices[0])?;
+        move_placed_occurrence(wheel_occurrence, matrices[1])?;
     } else {
         let (sin, cos) = phase.sin_cos();
         host(
             "occurrence.move",
             json!({"occurrence":wheel_occurrence,"to_matrix":[[cos,-sin,0.0,study.design.center],[sin,cos,0.0,0.0],[0.0,0.0,1.0,0.0]]}),
+        )?;
+    }
+    progress.complete(if skip_joints {
+        "проверка"
+    } else {
+        "связи"
+    });
+    if skip_joints {
+        return Ok(());
+    }
+    {
+        let (pinion_center, pinion_axis) =
+            frame_of_placement(placement.map(|m| m[0]), [0.0, 0.0, 0.0]);
+        let (wheel_center, wheel_axis) =
+            frame_of_placement(placement.map(|m| m[1]), [study.design.center, 0.0, 0.0]);
+        model_kinematics(
+            (pinion_occurrence, pinion_center, pinion_axis),
+            (wheel_occurrence, wheel_center, wheel_axis),
+            [study.design.pinion.pitch, study.design.wheel.pitch],
+            workflow::parents(attachment)?,
         )?;
     }
     Ok(())
@@ -1034,172 +1206,87 @@ fn report(v: &Value, study: &Study) -> Value {
         "nominal_load":d.forces.as_ref().map(|f| json!({"tangential_n":f.tangential,"radial_n":f.radial,"normal_n":nominal_normal_force(d, study.helix.as_ref()),"n_per_mm":f.line_load})),
         "helix": helix_report,
         "strength": strength_report(study),
+        "standards": standards::cylindrical(input.width, d.center),
         "rated":false
     })
 }
 
-impl ui_provider::Guest for Configurator {
-    fn describe() -> craft::plugin::ui::Declarations {
-        use craft::plugin::ui::{
-            ButtonSpec, Declarations, DockZone, Field, FieldKind, FormSpec, Layout, Node,
-            PanelSpec, SplitSpec, Widget,
-        };
-        Declarations {
-            ui_version: 1,
-            panels: vec![PanelSpec {
-                id: "gearlab".into(),
-                title: "GearLab".into(),
-                zones: vec![DockZone::Bottom],
-                layout: Layout {
-                    root: 0,
-                    nodes: vec![
-                        Node {
-                            widget: Widget::Split(SplitSpec {
-                                vertical: false,
-                                first: 1,
-                                second: 2,
-                            }),
-                        },
-                        Node {
-                            widget: Widget::Group(vec![3, 4]),
-                        },
-                        Node {
-                            widget: Widget::Group(vec![5, 6, 7]),
-                        },
-                        Node {
-                            widget: Widget::Text("Цилиндрические передачи".into()),
-                        },
-                        Node {
-                            widget: Widget::Button(ButtonSpec {
-                                label: "Настроить передачу".into(),
-                                entry: "configure".into(),
-                                icon: None,
-                            }),
-                        },
-                        Node {
-                            widget: Widget::Text(
-                                "Выделите две оси, цилиндрические грани или круглые кромки, затем измерьте."
-                                    .into(),
-                            ),
-                        },
-                        Node {
-                            widget: Widget::Toolbar(vec![
-                                ButtonSpec {
-                                    label: "Измерить".into(),
-                                    entry: "measure-axes".into(),
-                                    icon: None,
-                                },
-                                ButtonSpec {
-                                    label: "Подставить в настройки".into(),
-                                    entry: "configure-from-axes".into(),
-                                    icon: None,
-                                },
-                                ButtonSpec {
-                                    label: "Привязка к осям".into(),
-                                    entry: "bind-axes".into(),
-                                    icon: None,
-                                },
-                            ]),
-                        },
-                        Node {
-                            widget: Widget::Form(FormSpec {
-                                bind: "/result".into(),
-                                fields: vec![Field {
-                                    key: "center".into(),
-                                    label: "Межосевое".into(),
-                                    kind: FieldKind::Text,
-                                    choices: vec![],
-                                    on_change: None,
-                                }],
-                            }),
-                        },
-                    ],
-                },
-            }],
-            workspaces: vec![],
-        }
-    }
-
-    fn on_event(_event: craft::plugin::ui::UiEvent) -> Result<(), PluginError> {
-        Ok(())
-    }
-
-    fn on_enter(_workspace: String) -> Result<(), PluginError> {
-        Ok(())
-    }
-
-    fn on_exit(_workspace: String) -> Result<(), PluginError> {
-        Ok(())
-    }
-}
-
 impl entry::Guest for Configurator {
     fn execute(work: String, params: String) -> Result<String, PluginError> {
+        if work == "open-player" { return playback::open(); }
+        if work == "capture-datums" {
+            return Ok(json!({"build_mode":"attached","attachment_binding":attachment::capture()?,
+                "attachment_revision":design_token()?.to_string()}).to_string());
+        }
+        if let Some(target) = workflow::target(&work) {
+            return workflow::open(target, &params);
+        }
+        if rack::handles(&work) {
+            return rack::run(&work, &params);
+        }
+        if epicyclic_cad::handles(&work) {
+            return epicyclic_cad::run(&work, &params);
+        }
+        if reference::handles(&work) {
+            return reference::run(&work, &params);
+        }
         if work != "spur" {
             return panel::run(&work, &params);
         }
         let v = parse(&work, &params)?;
+        workflow::validate(&v)?;
         let study = calculate(&v).map_err(field)?;
         let design = &study.design;
-        let preview = host("plugin.preview", json!({}))?["preview"]
-            .as_bool()
-            .ok_or_else(|| PluginError::Trap("plugin.preview returned no mode".into()))?;
+        let preview = preview::active()?;
         let phase = PI - PI / f64::from(design.wheel.z);
-        let placement = if let Some(b) = binding(&v).map_err(field)? {
+        let legacy = if let Some(b) = binding(&v).map_err(field)? {
             b.check_revision(&design_token()?).map_err(field)?;
+            validate_axis_target()?;
             Some(b.parallel().map_err(field)?.matrices(phase))
         } else {
+            workflow::guard(&v, &["Pinion", "Wheel"], preview)?;
             None
         };
-        if placement.is_some() {
-            validate_axis_target()?;
-        }
+        let z = [0., 0., 1.];
+        let att = if workflow::attached(&v) {
+            Some(attachment::prepare(&v, &[
+                attachment::Shaft { point: [0.; 3], axis: z },
+                attachment::Shaft { point: [design.center, 0., 0.], axis: z },
+            ])?)
+        } else { None };
+        let placement = att.as_ref().map(|frame| {
+            let (s, c) = phase.sin_cos();
+            [frame.pose(attachment::IDENTITY), frame.pose([
+                [c, -s, 0., design.center], [s, c, 0., 0.], [0., 0., 1., 0.],
+            ])]
+        }).or(legacy);
         let mut data = report(&v, &study);
-        insert_axis_placement(&mut data, &placement);
-        if preview && study.helix.as_ref().is_some_and(|h| h.gap_mm == Some(0.0)) {
-            data["preview"] = json!(true);
-            data["preview_geometry"] = json!(false);
-            return Ok(data.to_string());
+        insert_axis_placement(&mut data, &legacy);
+        if workflow::parts(&v) || att.is_some() {
+            data["build_mode"] = v["build_mode"].clone();
         }
-        if placement.is_none() && !preview {
-            let doc = host(
-                "document.inspect",
-                json!({"bodies":"names","timeline":"summary"}),
-            )?;
-            if doc["dirty"].as_bool() != Some(false)
-                || ["bodies", "timeline", "sketches", "params"]
-                    .iter()
-                    .any(|key| !doc[*key].as_array().is_some_and(Vec::is_empty))
-            {
-                return Err(field(invalid(
-                    "document",
-                    "Для черновика пары откройте новый пустой документ.",
-                )));
-            }
+        let mut progress = Progress::new(4, "шестерня");
+        model_components(&study, phase, placement, preview || workflow::parts(&v), att.as_ref(), &mut progress)?;
+        if preview {
+            return preview::finish(data, &mut progress);
         }
-        if preview && placement.is_none() {
-            model_member("Pinion", &study, 0, 0.0, 0.0)?;
-            model_member("Wheel", &study, 1, design.center, phase)?;
+        let measured = if placement.is_some() {
+            host("inspect.measure", json!({"bodies":["Pinion","Wheel"]}))?
         } else {
-            model_components(&study, phase, placement)?;
-            if placement.is_some() || !preview {
-                let measured = if placement.is_some() {
-                    host("inspect.measure", json!({"bodies":["Pinion","Wheel"]}))?
-                } else {
-                    host("inspect.measure", json!({}))?
-                };
-                if !closed_pair_valid(&measured) {
-                    return Err(PluginError::Trap(format!(
-                        "gear pair draft did not produce exactly two closed positive-volume bodies: {measured}"
-                    )));
-                }
-            }
+            host("inspect.measure", json!({}))?
+        };
+        if !closed_pair_valid(&measured) {
+            return Err(PluginError::Trap(format!(
+                "gear pair draft did not produce exactly two closed positive-volume bodies: {measured}"
+            )));
+        }
+        if att.is_some() {
+            data["motion_study"] = attachment::study("Pinion shaft", 360.)?;
         }
         host("view.fit", json!({}))?;
-        if !preview {
-            host("storage.set", json!({"document":data}))?;
-        }
-        data["preview"] = json!(preview);
+        host("storage.set", json!({"document":data}))?;
+        progress.complete("готово");
+        data["preview"] = json!(false);
         Ok(data.to_string())
     }
 }
@@ -1334,6 +1421,20 @@ mod tests {
                 assert_eq!(patch[key]["value"], "—", "{key}");
             }
         }
+    }
+
+    #[test]
+    fn axial_width_and_gap_boundaries() {
+        for kind in ["spur", "helical", "double_helical", "herringbone"] {
+            let solve = |w| calculate(&json!({"transmission_type":kind,"width_mm":w}));
+            assert_eq!(solve(160.0).unwrap().input.width, 160.0);
+            assert_eq!(solve(160.01).err().unwrap().field, "width_mm");
+        }
+        let gap = |g| calculate(&json!({"transmission_type":"double_helical","width_mm":160,"center_gap_mm":g}));
+        assert_eq!(gap(158.0).unwrap().helix.unwrap().sections[0][0].unwrap().length_mm, 1.0);
+        assert_eq!(gap(158.01).err().unwrap().field, "center_gap_mm");
+        assert_eq!(rack::Rack::solve(&json!({"width_mm":160})).unwrap().width, 160.0);
+        assert_eq!(rack::Rack::solve(&json!({"width_mm":160.01})).err().unwrap().field, "width_mm");
     }
 }
 

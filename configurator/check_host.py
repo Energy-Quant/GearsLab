@@ -46,9 +46,15 @@ def check(archive, scratch):
         return data
 
     default = run({})
+    legacy = run({"show_3d_preview": False})
+    assert legacy["preview_geometry"] is True and legacy["preview_kind"] == "exact_brep" and legacy == default
     fixed = {"layout": "center", "center_mm": 72, "target_ratio": 2, "ratio_tolerance_pct": 0}
     reduced = run({**fixed, "standard_module": "1.5"})
     close(default["center_mm"], 72)
+    width = default["standards"]["face_width"]
+    assert width["status"] == "reference_only"
+    close(width["coefficient"], 10 / 72)
+    close(width["nearest_series_coefficient"], 0.125)
     close(default["contact_ratio"], 1.6747051481919764)
     close(reduced["center_mm"], 72)
     close(reduced["contact_ratio"], 1.7311146354533185)

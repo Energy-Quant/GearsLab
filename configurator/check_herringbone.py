@@ -71,7 +71,8 @@ def check(archive, scratch):
                                     "entry": "spur", "preview": True, "params": herringbone}))
     preview_s = time.monotonic() - started
     preview = preview_reply["result"]
-    assert preview["preview"] is True and preview["preview_geometry"] is False
+    assert preview["preview"] is True and preview["preview_geometry"] is True
+    assert preview["preview_kind"] == "exact_brep"
     assert preview["type"] == "external_herringbone_pair"
     close(preview["center_mm"], 76.62079961826566)
     assert preview["helix"]["center_gap_mm"] == 0
@@ -91,6 +92,8 @@ def check(archive, scratch):
     expected = dict(preview)
     expected.pop("preview")
     expected.pop("preview_geometry")
+    assert expected.pop("geometry_generated") is False
+    expected.pop("preview_kind")
     actual = dict(built)
     actual.pop("preview")
     assert actual == expected
@@ -104,7 +107,8 @@ def check(archive, scratch):
     inspect_s = time.monotonic() - started
     components = {c["name"]: c for c in tree["components"] if c["id"] != 0}
     assert set(components) == {"Pinion", "Wheel"}, tree
-    assert all(c["features"] == 2 and c["sketches"] == 4 for c in components.values()), components
+    assert all(c["bodies"] == [name] and c["sketches"] == 4
+               for name, c in components.items()), components
     bodies = {b["name"]: b for b in measured["bodies"]}
     assert set(bodies) == {"Pinion", "Wheel"}, measured
     for name, body in bodies.items():
@@ -115,6 +119,7 @@ def check(archive, scratch):
     close(wheel["transform"][3][0], preview["center_mm"])
     timeline_types = [item.get("type", "") for item in document["timeline"]]
     assert timeline_types.count("SweepFeature") == 4, timeline_types
+    assert timeline_types.count("StitchFeature") == 2, timeline_types
     assert "CylinderFeature" not in timeline_types, timeline_types
 
     def measure_action(entry):
@@ -165,7 +170,7 @@ def check(archive, scratch):
         "package": archive.name,
         "sha256": sha,
         "approval": approval,
-        "panel_layout": json.loads(zipfile.ZipFile(archive).read("plugin.json"))["runtime"]["ui"],
+        "ribbon_groups": json.loads(zipfile.ZipFile(archive).read("plugin.json"))["runtime"]["ribbon_groups"],
         "timings": {
             "preview_s": preview_s,
             "build_s": build_s,
