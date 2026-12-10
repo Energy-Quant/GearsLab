@@ -1,0 +1,26 @@
+name: GearLab checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  configurator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check plugin identity and local documentation links
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, tomllib
+          root = pathlib.Path.cwd()
+          crate = tomllib.loads((root / "configurator/Cargo.toml").read_text())["package"]
+          plugin = json.loads((root / "configurator/package/plugin.json").read_text())
+          assert (crate["name"], crate["version"]) == (plugin["id"], plugin["version"])
+          for page in [root / "README.md", root / "configurator/README.md", *root.glob("docs/*.md")]:
+              for target in re.findall(r'!?\[[^]]*\]\(([^) ]+)\)', page.read_text()):
+                  if "://" not in target and not target.startswith("#"):
+                      assert (page.parent / target.split("#")[0]).is_file(), (page, target)
+          PY
+      - name: Test gear calculations
+        run: cargo test --locked --manifest-path configurator/Cargo.toml

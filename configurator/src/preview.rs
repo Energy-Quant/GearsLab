@@ -23,11 +23,13 @@ pub(super) fn section(
     z: f64,
     points: &[[f64; 2]],
     circles: &[([f64; 2], f64)],
-) -> Result<(), PluginError> {
-    host(
+) -> Result<u64, PluginError> {
+    let id = host(
         "sketch.create",
         json!({"plane":"XY","offset":z,"name":name}),
-    )?;
+    )?["sketch"]
+        .as_u64()
+        .ok_or_else(|| PluginError::Trap("sketch.create missing sketch id".into()))?;
     if !points.is_empty() {
         host(
             "sketch.line",
@@ -41,5 +43,5 @@ pub(super) fn section(
         )?;
     }
     host("sketch.finish", json!({}))?;
-    Ok(())
+    Ok(id)
 }

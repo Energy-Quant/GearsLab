@@ -11,6 +11,241 @@ mod skew_crown;
 #[path = "hypoid_envelope.rs"]
 mod hypoid_envelope;
 
+
+/// Revolving stock limit used to finish a sectional tooth blank.
+///
+/// The sectional profiles are deliberately generous cutter/generator outlines.
+/// This meridian is the physical stock boundary they are intersected with.
+struct Blank {
+    meridian: Vec<[f64; 2]>,
+    z_min: f64,
+    z_max: f64,
+}
+
+impl Blank {
+    fn new(meridian: Vec<[f64; 2]>) -> Result<Self, Invalid> {
+        if meridian.len() < 3
+            || !meridian
+                .iter()
+                .all(|p| p.iter().all(|v| v.is_finite()) && p[0] >= 0.0)
+        {
+            return Err(invalid(
+                "shaft_angle_deg",
+                "Не удалось построить конечную заготовку секционной пары.",
+            ));
+        }
+        let z_min = meridian.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let z_max = meridian
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !(z_min.is_finite() && z_max.is_finite() && z_min < z_max) {
+            return Err(invalid(
+                "face_width_mm",
+                "Заготовка секционной пары имеет вырожденную осевую границу.",
+            ));
+        }
+        // Match the straight-bevel builder: a small allowance only, never a
+        // shortened tooth section masquerading as full coverage.
+        let margin = 0.1_f64.min(0.1 * z_min.abs());
+        Ok(Self {
+            meridian,
+            z_min: z_min - margin,
+            z_max: z_max + margin,
+        })
+    }
+}
+
+fn conical_blank(
+    distance: f64,
+    delta: f64,
+    width: f64,
+    module: f64,
+) -> Result<Blank, Invalid> {
+    Blank::new(
+        bevel::FaceBlank::new(distance, delta, width, module, module, 1.25 * module)
+            .meridian()
+            .to_vec(),
+    )
+}
+
+/// Hyperboloidal stock reference for a hypoid member in its own transverse
+/// geometry.  At zero screw offset the equations reduce exactly to the cone:
+/// rho = z tan(delta), slope = tan(delta), and the end line is
+/// r sin(delta) + z cos(delta) = constant.
+fn hypoid_blank(layout: &Layout, member: usize) -> Result<Blank, Invalid> {
+    const MERIDIAN_SEGMENTS: usize = 12;
+    let re = layout.reference.outer_distance;
+    let toe = re - layout.spec.face_width;
+    let delta = layout.reference.pitch_angle_deg[member].to_radians();
+    let (sin_delta, cos_delta) = delta.sin_cos();
+    if sin_delta <= 1e-12 || cos_delta <= 1e-12 {
+        return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+    }
+    let screw = layout.screw_offsets()[member].abs();
+    let module = layout.spec.outer_module;
+    let high = module + 0.25 * module;
+    let deep = -(1.25 * module + 0.05 * module);
+    let tan_delta = delta.tan();
+    let point = |u: f64, h: f64| {
+        let z = u * cos_delta;
+        let rho = (u * sin_delta).hypot(screw);
+        // dr/dz of rho(z) = sqrt((z tan delta)^2 + screw^2).
+        let slope = z * tan_delta * tan_delta / rho;
+        let normal_len = slope.hypot(1.0);
+        [rho + h / normal_len, z - h * slope / normal_len]
+    };
+    let deep_toe = point(toe, deep);
+    let high_toe = point(toe, high);
+    let deep_heel = point(re, deep);
+    let mut meridian = vec![[0.0, deep_toe[1]], deep_toe, high_toe];
+    for index in 1..=MERIDIAN_SEGMENTS {
+        let u = toe + (re - toe) * index as f64 / MERIDIAN_SEGMENTS as f64;
+        meridian.push(point(u, high));
+    }
+    meridian.push(deep_heel);
+    meridian.push([0.0, deep_heel[1]]);
+    if meridian.iter().any(|p| p[0] < 0.0) {
+        return Err(invalid(
+            "axis_offset_mm",
+            "Гиперболоидная заготовка уходит за ось. Уменьшите смещение или измените передачу.",
+        ));
+    }
+    Blank::new(meridian)
+}
+
+fn sectional_blank(layout: &Layout, member: usize) -> Result<Blank, Invalid> {
+    let delta = layout.reference.pitch_angle_deg[member].to_radians();
+    if layout.family == Family::Hypoid {
+        hypoid_blank(layout, member)
+    } else {
+        conical_blank(
+            layout.reference.outer_distance,
+            delta,
+            layout.spec.face_width,
+            layout.spec.outer_module,
+        )
+    }
+}
+
+/// Distances at which the loft is sampled.  The original nine stations cover
+/// the nominal tooth part; additional stations continue the raw profiles until
+/// they cover the sloping stock boundaries at both ends.
+fn section_distances(layout: &Layout, member: usize, blank: &Blank) -> Result<Vec<f64>, Invalid> {
+    const ACTIVE_STATIONS: usize = 9;
+    let heel = layout.reference.outer_distance;
+    let toe = heel - layout.spec.face_width;
+    let cos_delta = layout.reference.pitch_angle_deg[member].to_radians().cos();
+    if cos_delta <= 1e-12 {
+        return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+    }
+    let extended_toe = blank.z_min / cos_delta;
+    let extended_heel = blank.z_max / cos_delta;
+    if !(extended_toe > 0.0 && extended_toe < toe && extended_heel > heel) {
+        return Err(invalid(
+            "face_width_mm",
+            "Границы заготовки не требуют продления сечений за оба торца; построение остановлено, а не усечено молча.",
+        ));
+    }
+    let mut stations = Vec::with_capacity(ACTIVE_STATIONS + 8);
+    stations.push(extended_toe);
+    for station in 0..ACTIVE_STATIONS {
+        stations.push(toe + (heel - toe) * station as f64 / (ACTIVE_STATIONS - 1) as f64);
+    }
+    stations.push(extended_heel);
+    stations.sort_by(f64::total_cmp);
+    stations.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+    let active_step = (heel - toe) / (ACTIVE_STATIONS - 1) as f64;
+    let mut index = 0;
+    while index + 1 < stations.len() && stations.len() < 25 {
+        if stations[index + 1] - stations[index] > 1.25 * active_step {
+            stations.insert(index + 1, 0.5 * (stations[index] + stations[index + 1]));
+        } else {
+            index += 1;
+        }
+    }
+    if stations.len() >= 25 {
+        return Err(invalid(
+            "face_width_mm",
+            "Слишком протяжённые торцевые границы для секционного построения. Уменьшите ширину венца или измените передачу.",
+        ));
+    }
+    Ok(stations)
+}
+
+fn trim_with_blank(name: &str, blank: &Blank) -> Result<u64, PluginError> {
+    let sketch = format!("{name} sectional blank meridian");
+    let sketch_id = host(
+        "sketch.create",
+        json!({"plane":{"origin":[0,0,0],"x_dir":[1,0,0],"y_dir":[0,0,1]},"frame":"component","name":sketch}),
+    )?["sketch"]
+        .as_u64()
+        .ok_or_else(|| PluginError::Trap("sketch.create missing sketch id".into()))?;
+    host(
+        "sketch.line",
+        json!({"points":blank.meridian,"closed":true,"connect":false}),
+    )?;
+    host("sketch.finish", json!({}))?;
+    host(
+        "solid.revolve",
+        json!({"sketch":sketch_id,"axis":"y","angle":360,"operation":"intersect","targets":[name],"name":format!("{name} sectional face limits")}),
+    )?;
+    Ok(sketch_id)
+}
+
+/// One angular pitch of a periodic full outline, closed through the axis.
+///
+/// The anchor is the midpoint of a gap.  Taking one pitch of ordered contour
+/// points gives matching named end boundaries in every section; circular
+/// patterning then joins those boundaries instead of asking the kernel to infer
+/// a seam across a many-thousand-segment closed crown.
+fn pitch_sector(
+    points: &[[f64; 2]],
+    teeth: u32,
+    envelope_wheel: bool,
+) -> Result<Vec<[f64; 2]>, PluginError> {
+    let per_tooth = points.len() / teeth as usize;
+    if per_tooth < 3 || points.len() % teeth as usize != 0 {
+        return Err(PluginError::Trap(
+            "spatial sectional outline is not periodic per tooth".into(),
+        ));
+    }
+    // Use the same ordered position in every section.  An angle search is not
+    // stable here: crown/envelope twist moves the angularly closest point from
+    // one station to another, which would itself reindex the loft.  Crown and
+    // involute outlines end with three root-arc points, whose middle one is the
+    // gap centre.  The envelope wheel has one explicit root-centre point in
+    // the middle of its ordered pitch.  Both seams sit in empty gap material;
+    // exact conjugate flank content does not depend on this choice.
+    let anchor = if envelope_wheel {
+        (per_tooth - 2) / 2
+    } else {
+        per_tooth - 2
+    };
+    let start = points.len() + anchor - per_tooth;
+    let mut sector = Vec::with_capacity(per_tooth + 2);
+    sector.push([0.0, 0.0]);
+    sector.extend((0..=per_tooth).map(|i| points[(start + i) % points.len()]));
+    Ok(sector)
+}
+
+fn indexed_connectors(outline_len: usize, stations: usize) -> Value {
+    const CONNECTORS: usize = 64;
+    let anchors = CONNECTORS.min(outline_len);
+    Value::Array(
+        (0..anchors)
+            .map(|anchor| {
+                let curve = format!("l{}", anchor * outline_len / anchors + 1);
+                Value::Array(
+                    (0..stations)
+                        .map(|_| json!({"curve":curve,"at":0.0}))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
     Oblique,
@@ -198,9 +433,9 @@ impl Layout {
         let spec = &self.spec;
         let screw = self.screw_offsets();
         let method = match self.family {
-            Family::Oblique => "flat_sided_crown_meshing_equation_indexed_sections_planar_caps_v1",
-            Family::Circular => "pinion_form_hob_rounded_tip_intersecting_axes_v3",
-            Family::Hypoid => "pinion_form_hob_rounded_tip_offset_axes_v3",
+            Family::Oblique => "flat_sided_crown_meshing_equation_sector_sections_blank_limits_v2",
+            Family::Circular => "pinion_form_hob_rounded_tip_intersecting_axes_sector_blank_v4",
+            Family::Hypoid => "pinion_form_hob_rounded_tip_offset_axes_sector_blank_v4",
         };
         (
             json!({"format":1,"type":id,"geometry_generated":false,"tooth_contact_validated":false,"rated":false,
@@ -210,13 +445,13 @@ impl Layout {
             "nominal_outer_pitch_diameters_mm":self.reference.outer_diameter,"tooth_ratio":self.reference.ratio,
             "pitch_surface_reference_diameters_mm":if self.family==Family::Hypoid { self.reference.pitch_angle_deg.iter().zip(screw).map(|(delta,d)|2.0*(self.reference.outer_distance*delta.to_radians().sin()).hypot(d)).collect::<Vec<_>>() } else { self.reference.outer_diameter.to_vec() },
             "geometry_meaning":if self.family==Family::Oblique { "Огибающие плоских сторон общего производящего коронного колеса; без продольной модификации и расчёта погрешности передачи." } else { "Впадины колеса вычислены по огибающей шестерни-инструмента при относительном движении валов; это не настройки станка Gleason." },
-            "method":method,"sectional_loft":{"stations":9,"spacing":"equal_in_outer_cone_distance","vertex_indexing":"identical_full_outline_order","end_caps":"planar"},"sampled_flanks":true,
+            "method":method,"sectional_loft":{"active_stations":9,"spacing":"nine_equal_active_stations_plus_blank_covering_extensions","sectorization":"one_ordered_pitch_per_loft_then_circular_pattern","vertex_indexing":"identical_sector_outline_order","correspondence":"up_to_64_indexed_connector_vertices","end_caps":"not_planar; revolved_blank_intersection"},"sampled_flanks":true,
             "oblique_crown":(self.family==Family::Oblique).then_some(json!({"generating_surface":"unmodified_flat_sided_complementary_crown","meshing_residual":"normal_dot_relative_velocity_zero","active_flank_points_per_side":16,"root":"continuous_branch_then_explicit_radial_relief_not_conjugate","crowning":"none","transmission_error_certification":"none"})),
             "hypoid_reference":(self.family==Family::Hypoid).then_some(json!({"instantaneous_screw_offsets_mm":screw,"signed_wheel_axis_origin_mm":[0.0,self.offset,0.0],"e_zero_limit":"ordinary_scaled_rim"})),
             "wheel_generation":(self.family!=Family::Oblique).then_some(json!({"method":"pinion_form_hob","extra_tool_addendum_mm":0.25*spec.outer_module,"extra_tool_tip":"tangent_rounded_relief","axes_offset_mm":self.offset,"root_extension":"nonworking_relief","machine_settings":false})),
             "contact_analysis":"none","rating":"none"}),
             format!("{label} · z = {}/{}", spec.teeth[0], spec.teeth[1]),
-            "Секционные зубья с плоскими торцами. Настройка станка, TCA, пятно контакта и несущая способность не рассчитываются.".into(),
+            "Секционные зубья обрезаны заготовкой по границам венца. Настройка станка, TCA, пятно контакта и несущая способность не рассчитываются.".into(),
         )
     }
 
@@ -224,11 +459,9 @@ impl Layout {
         &self,
         rims: Option<&[bevel::Rim; 2]>,
         backlash: f64,
-    ) -> Result<[u64; 2], PluginError> {
-        const STATIONS: usize = 9;
-        let heel = self.reference.outer_distance;
-        let toe = heel - self.spec.face_width;
+    ) -> Result<([u64; 2], Vec<u64>), PluginError> {
         let mut occurrences = [0; 2];
+        let mut construction_sketches = Vec::new();
         for i in 0..2 {
             let name = ["Pinion", "Wheel"][i];
             occurrences[i] = host(
@@ -238,10 +471,12 @@ impl Layout {
                 .as_u64()
                 .ok_or_else(|| PluginError::Trap(format!("{name} has no occurrence")))?;
             let delta_cos = self.reference.pitch_angle_deg[i].to_radians().cos();
+            let blank = sectional_blank(self, i).map_err(field)?;
+            let distances = section_distances(self, i, &blank).map_err(field)?;
             let mut sections = Vec::new();
             let mut count = None;
-            for station in 0..STATIONS {
-                let u = toe + (heel - toe) * station as f64 / (STATIONS - 1) as f64;
+            let mut sector_count = None;
+            for (station, &u) in distances.iter().enumerate() {
                 let points = if self.family == Family::Oblique {
                     skew_crown::section(self, i, u, backlash).map_err(field)?
                 } else {
@@ -257,17 +492,34 @@ impl Layout {
                 } else {
                     count = Some(points.len());
                 }
-                let sketch = format!("{name} full tooth section {:02}", station + 1);
-                preview::section(&sketch, u * delta_cos, &points, &[])?;
-                sections.push(json!({"sketch":sketch}));
+                let sector = pitch_sector(&points, self.spec.teeth[i], self.family != Family::Oblique && i == 1)?;
+                if let Some(count) = sector_count {
+                    if sector.len() != count {
+                        return Err(PluginError::Trap(
+                            "spatial tooth sector reindexed its vertex count".into(),
+                        ));
+                    }
+                } else {
+                    sector_count = Some(sector.len());
+                }
+                let sketch = format!("{name} tooth sector section {:02}", station + 1);
+                let sketch_id = preview::section(&sketch, u * delta_cos, &sector, &[])?;
+                construction_sketches.push(sketch_id);
+                sections.push(json!({"sketch":sketch_id}));
             }
             host(
                 "solid.loft",
-                json!({"sections":sections,"operation":"new","name":format!("{name} indexed tooth sections"),"body_name":name}),
+                json!({"sections":sections,"operation":"new","name":format!("{name} indexed tooth sections"),"body_name":name,
+                "connectors":indexed_connectors(sector_count.unwrap_or(0), sections.len())}),
+            )?;
+            construction_sketches.push(trim_with_blank(name, &blank)?);
+            host(
+                "solid.pattern.circular",
+                json!({"bodies":[name],"join":true,"axis":"Z","count":self.spec.teeth[i],"name":format!("{name} teeth")}),
             )?;
             host("component.activate", json!({"component":0}))?;
         }
-        Ok(occurrences)
+        Ok((occurrences, construction_sketches))
     }
 
     pub fn report(&self) -> (Value, String, String) {
@@ -371,7 +623,7 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
         report["build_mode"] = v["build_mode"].clone();
     }
     let mut progress = Progress::new(4, "секционные зубья");
-    let [pinion, wheel] = layout.draw_toothed(rims.as_ref(), backlash)?;
+    let ([pinion, wheel], construction_sketches) = layout.draw_toothed(rims.as_ref(), backlash)?;
     progress.complete("компоновка");
     if let Some(frame) = &att {
         move_placed_occurrence(pinion, frame.pose(attachment::IDENTITY))?;
@@ -387,6 +639,10 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
         "связи"
     });
     if is_preview {
+        host(
+            "browser.visibility",
+            json!({"visible":false,"items":construction_sketches}),
+        )?;
         return preview::finish(report, &mut progress);
     }
     if !workflow::parts(v) {
@@ -413,6 +669,10 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
             "spatial sectional build did not produce two closed bodies: {measured}"
         )));
     }
+    host(
+        "browser.visibility",
+        json!({"visible":false,"items":construction_sketches}),
+    )?;
     host("view.fit", json!({}))?;
     report["geometry_generated"] = json!(true);
     report["preview"] = json!(false);
@@ -480,4 +740,39 @@ mod tests {
             [0.0, 0.0]
         );
     }
+    #[test]
+    fn sectional_stations_cover_extended_blank_at_both_ends() {
+        for family in ["oblique", "circular", "hypoid"] {
+            let layout = Layout::solve(&json!({"family":family,"axis_offset_mm":-8})).unwrap();
+            let heel = layout.reference.outer_distance;
+            let toe = heel - layout.spec.face_width;
+            for member in 0..2 {
+                let blank = sectional_blank(&layout, member).unwrap();
+                let stations = section_distances(&layout, member, &blank).unwrap();
+                assert!(stations.len() >= 11 && stations.len() < 25);
+                assert!(stations.first().copied().unwrap() < toe);
+                assert!(stations.last().copied().unwrap() > heel);
+                assert!(stations.windows(2).all(|w| w[1] > w[0]));
+                for active in 0..9 {
+                    let expected = toe + (heel - toe) * active as f64 / 8.0;
+                    assert!(stations.iter().any(|&u| (u - expected).abs() < 1e-9));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pitch_sector_uses_stable_gap_index_and_closes_one_pitch() {
+        let layout = Layout::solve(&json!({"family":"oblique"})).unwrap();
+        let u = layout.reference.outer_distance;
+        let full = skew_crown::section(&layout, 0, u, 0.15).unwrap();
+        let sector = pitch_sector(&full, layout.spec.teeth[0], false).unwrap();
+        assert_eq!(sector.len(), full.len() / layout.spec.teeth[0] as usize + 2);
+        assert_eq!(sector[0], [0.0, 0.0]);
+        let a = sector[1][1].atan2(sector[1][0]);
+        let b = sector.last().unwrap()[1].atan2(sector.last().unwrap()[0]);
+        let pitch = std::f64::consts::TAU / f64::from(layout.spec.teeth[0]);
+        assert!((b - a - pitch).abs() < 1e-9);
+    }
+
 }

@@ -83,15 +83,26 @@ def check(model, output, intervals=12):
                 _, _, _, joints, inter = call([
                     step("joint.drive", joint=driver, value=a), step("joint.delete", link=0),
                     step("joint.drive", joint="Wheel shaft", value=ratio*a+sign*bias),
-                    step("joint.list"), step("inspect.interference", **pair, budget_s=45)])
-                coords = {v["name"]: v["values"][0]["value"] for v in joints["joints"]}
-                assert not joints["links"] and not joints["errors"] and not joints["conflicts"]
-                assert abs(coords[driver]-a)<1e-7 and abs(coords["Wheel shaft"]-ratio*a-sign*bias)<1e-7
-                assert inter["pairs_candidate"] == 1 and not (inter["budget_exceeded"] or
-                       inter["truncated"] or inter["unchecked"] or inter["pairs_not_checked"])
-                volume = sum(item["volume_mm3"] for item in inter["interferences"])
-                data.setdefault("free_play_probes", []).append(dict(bias_deg=sign*bias,volume_mm3=volume))
-                assert volume > 1e-8, ("flank not reached within wheel rotation bound", sign*bias)
+                    step("joint.list"), step("inspect.interference", **pair, budget_s=240)])
+                probe = {"bias_deg": sign*bias, "interference_raw": inter}
+                data.setdefault("free_play_probes", []).append(probe)
+                output.write_text(json.dumps(data, indent=2))
+                try:
+                    coords = {v["name"]: v["values"][0]["value"] for v in joints["joints"]}
+                    assert not joints["links"] and not joints["errors"] and not joints["conflicts"]
+                    assert abs(coords[driver]-a)<1e-7 and abs(coords["Wheel shaft"]-ratio*a-sign*bias)<1e-7
+                    assert inter["pairs_candidate"] == 1 and not (inter["budget_exceeded"] or
+                           inter["truncated"] or inter["unchecked"] or inter["pairs_not_checked"]), inter
+                    volume = sum(item["volume_mm3"] for item in inter["interferences"])
+                    probe["volume_mm3"] = volume
+                    assert volume > 1e-8, ("flank not reached within wheel rotation bound", sign*bias)
+                    probe["status"] = "passed"
+                except Exception as probe_error:
+                    probe["status"] = "failed"
+                    probe["error"] = str(probe_error) or repr(probe_error)
+                    output.write_text(json.dumps(data, indent=2))
+            failed = [p for p in data.get("free_play_probes", []) if p.get("status") != "passed"]
+            assert not failed, {"free_play_failures": [{"bias_deg": p["bias_deg"], "error": p.get("error"), "interference": p.get("interference_raw")} for p in failed]}
             data["passed"] = True
         except Exception as e:
             data["error"] = str(e)

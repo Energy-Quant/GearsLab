@@ -1,8 +1,8 @@
-# GearLab: совместимость с SolidCraft
+# GearLab: SolidCraft compatibility rules
 
-- В начале каждой итерации, не реже раза в рабочий день при длительной разработке и непосредственно перед приёмкой ZIP сверяйте [последний стабильный релиз SolidCraft](https://github.com/tangency-labs/solidcraft/releases/latest) с `solidcraft --version` и `solidcraft-cli --version`. Для скриптов: `gh api repos/tangency-labs/solidcraft/releases/latest --jq .tag_name`. Не считайте `main`, prerelease или версию из предыдущего протокола актуальным stable. Если upstream недоступен, укажите дату последней сверки; не объявляйте установленный хост последним.
-- При новом теге прочитайте изменения от последней проверенной версии: plugin API/WIT, команды, формы, геометрическое ядро, сопряжения, формат документов и протокол плеера. Синхронизируйте тестовую среду с **этим тегом**; при отставании локальной установки используйте отдельную поставку хоста и CLI одной версии, а не меняйте рабочую установку. Обновляйте `spike/wit/plugin.wit`, `vendor/solidcraft-control` и `min_host_version` только при обоснованной необходимости, не вслед за номером релиза.
-- На новом stable проверьте **тот же поставляемый ZIP**, в отдельном HOME/XDG и каталоге плагинов. Из корня репозитория (`ZIP` — абсолютный путь к архиву):
+- At the start of an iteration, at least once per working day during extended development, and immediately before package acceptance, compare the [latest stable SolidCraft release](https://github.com/tangency-labs/solidcraft/releases/latest) with `solidcraft --version` and `solidcraft-cli --version`. Use `gh api repos/tangency-labs/solidcraft/releases/latest --jq .tag_name` for scripts. Do not treat `main`, a prerelease or an old acceptance report as current stable. If upstream is unavailable, record the date of the last check; do not call the installed version the latest.
+- When a new tag appears, read the changes since the last verified version: plugin API/WIT, commands, forms, geometry kernel, joints, document format and player protocol. Test against **that tag**. Use a separate matching host and CLI instead of changing a user's working installation. Change `spike/wit/plugin.wit`, `vendor/solidcraft-control` or `min_host_version` only when justified.
+- On the new stable version, check **the exact distributable ZIP** with an isolated HOME, XDG directories and plugins directory. From the repository root, with `ZIP` set to its absolute path:
 
   ```sh
   solidcraft-cli plugin check "$ZIP" --json
@@ -10,5 +10,6 @@
   python3 configurator/check_attached_families.py "$ZIP"
   ```
 
-  Требуются `ok: true` без проблем и успешное построение, сохранение, повторное открытие и движение для всех поддержанных семейств. `plugin check` не исполняет WASM. При изменении ядра дополнительно сравните предпросмотр с применением (`check_layout.py`); при изменении форм или плеера проверьте затронутый GUI-сценарий до заявления о его совместимости.
-- Запишите дату, ссылку/тег upstream, фактические версии хоста и CLI, версию и SHA-256 ZIP, пройденные проверки и ограничения. Регрессии и пропущенные проверки указывайте явно; не переносите результат старого хоста на новый и не путайте проверку с публикацией релиза.
+  Require `ok: true` with no problems and successful construction, save, reopen and motion for supported families. `plugin check` does not execute WASM. If the kernel changes, also compare preview and Apply with `check_layout.py`. If forms or the player change, verify the affected GUI flow before claiming compatibility.
+- Record the date, upstream tag, actual host and CLI versions, plugin version, archive SHA-256, checks and limitations. State failures and skipped checks explicitly. Do not transfer a result between hosts or confuse verification with publication.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branch, pull-request, documentation and tagging rules.
