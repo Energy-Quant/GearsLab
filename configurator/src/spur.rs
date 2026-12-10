@@ -2,7 +2,6 @@ use std::f64::consts::PI;
 
 pub const MIN_TEETH: u32 = 12;
 pub const MAX_TEETH: u32 = 100;
-pub const STANDARD_MODULES: &[f64] = &[1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 
 #[derive(Clone, Copy)]
 pub enum Layout {

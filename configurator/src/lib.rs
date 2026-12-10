@@ -17,6 +17,7 @@ mod spatial_layout;
 mod spur;
 mod standards;
 mod strength;
+mod tooth_catalog;
 mod workflow;
 mod worm;
 mod worm_profile;
@@ -75,28 +76,7 @@ fn read(value: &Value) -> Result<Input, Invalid> {
         x if x.fract() == 0.0 => Ok(x as u32),
         _ => Err(invalid(key, "Введите целое число зубьев.")),
     };
-    let module = match value["series"].as_str().unwrap_or("iso") {
-        "custom" => number("custom_module_mm", 2.0, 1.0, 10.0)?,
-        "iso" | "gost" | "din" => {
-            let m = value["standard_module"]
-                .as_str()
-                .unwrap_or("2")
-                .parse::<f64>()
-                .ok();
-            m.filter(|m| spur::STANDARD_MODULES.contains(m))
-                .ok_or_else(|| invalid("standard_module", "Выберите модуль из доступного ряда."))?
-        }
-        _ => return Err(invalid("series", "Неизвестный источник модуля.")),
-    };
-    let (angle_deg, addendum, clearance) = match value["profile"].as_str().unwrap_or("iso53") {
-        "iso53" | "gost13755" => (20.0, 1.0, 0.25),
-        "custom" => (
-            number("pressure_angle_deg", 20.0, 15.0, 25.0)?,
-            number("addendum_coeff", 1.0, 0.8, 1.2)?,
-            number("clearance_coeff", 0.25, 0.2, 0.4)?,
-        ),
-        _ => return Err(invalid("profile", "Неизвестный исходный профиль.")),
-    };
+    let (module, angle_deg, addendum, clearance) = tooth_catalog::module_and_profile(value)?;
     let layout = match value["layout"].as_str().unwrap_or("teeth") {
         "teeth" => Layout::Teeth(whole("pinion_teeth", 24.0)?, whole("wheel_teeth", 48.0)?),
         "center" => Layout::FixedCenter {
@@ -609,8 +589,8 @@ fn host(id: &str, payload: Value) -> Result<Value, PluginError> {
 
 fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String {
     let baseline = value["reference_module_mm"].as_f64().unwrap_or(2.0);
-    if !(1.0..=10.0).contains(&baseline) {
-        return "Для сравнения укажите базовый модуль от 1 до 10 мм.".into();
+    if !(tooth_catalog::MIN_MODULE_MM..=tooth_catalog::MAX_MODULE_MM).contains(&baseline) {
+        return "Для сравнения укажите базовый модуль от 0,5 до 20 мм.".into();
     }
     let Ok((previous, _)) = solve_pair(
         Input {
@@ -1421,6 +1401,59 @@ mod tests {
                 assert_eq!(patch[key]["value"], "—", "{key}");
             }
         }
+    }
+
+    #[test]
+    fn catalog_profiles_change_cylindrical_geometry_and_report_source() {
+        let base = calculate(&json!({})).unwrap();
+        let full25 = calculate(&json!({"profile":"project25full"})).unwrap();
+        assert!(full25.design.pinion.base < base.design.pinion.base);
+        assert!((full25.design.pinion.tip - base.design.pinion.tip).abs() < 1e-12);
+        let stub = calculate(&json!({"profile":"project20stub"})).unwrap();
+        assert!(stub.design.pinion.tip < base.design.pinion.tip);
+        assert!(stub.design.pinion.root > base.design.pinion.root);
+        let params = json!({"series":"din2","din2_module":"2.75","profile":"project25full"});
+        let study = calculate(&params).unwrap();
+        assert!((study.input.module - 2.75).abs() < 1e-12);
+        assert_eq!((study.input.angle_deg, study.input.addendum, study.input.clearance), (25.0, 1.0, 0.25));
+        let data = report(&params, &study);
+        assert_eq!(data["module_source"], "din2");
+        assert_eq!(data["profile"], "project25full");
+        assert!((data["module_mm"].as_f64().unwrap() - 2.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn extended_module_bounds_apply_to_cylindrical_input() {
+        for (series, field, value) in [
+            ("gost", "standard_module", "20"),
+            ("din", "standard_module", "1"),
+            ("gost1_small", "gost_module", "0.5"),
+            ("din1_small", "din_module", "0.9"),
+            ("iso", "standard_module", "20"),
+            ("gost2", "gost2_module", "0.55"),
+            ("din2", "din2_module", "0.95"),
+            ("iso2", "iso2_module", "18"),
+        ] {
+            assert!(calculate(&json!({"series":series,field:value})).is_ok(), "{series} {value}");
+        }
+        assert_eq!(
+            calculate(&json!({"series":"iso","standard_module":"0.5"})).err().unwrap().field,
+            "standard_module"
+        );
+        assert_eq!(
+            calculate(&json!({"series":"gost","standard_module":"0.8"})).err().unwrap().field,
+            "standard_module"
+        );
+        assert_eq!(
+            calculate(&json!({"series":"gost1_small","gost_module":"0.7"})).err().unwrap().field,
+            "gost_module"
+        );
+        assert!(calculate(&json!({"series":"custom","custom_module_mm":0.5})).is_ok());
+        assert!(calculate(&json!({"series":"custom","custom_module_mm":20})).is_ok());
+        assert_eq!(
+            calculate(&json!({"series":"custom","custom_module_mm":20.01})).err().unwrap().field,
+            "custom_module_mm"
+        );
     }
 
     #[test]

@@ -1,79 +1,53 @@
-# GearLab
+# GearLab for SolidCraft
 
-GearLab — экспериментальный плагин SolidCraft для параметрического проектирования зубчатых передач с инженерными подсказками и проверяемым нативным результатом.
+Build a gear pair to fit two shaft centres, or generate a whole planetary, cycloidal or worm drive. GearLab creates editable SolidCraft components and features, not imported meshes. It can leave them as separate parts or attach a supported mechanism to existing geometry in an assembly.
 
-Локальный пакет плагина **1.0.0** рассчитан на работу в SolidCraft; [протокол приёмки на 0.56.0](configurator/ACCEPTANCE-1.0.md). Пространственная геометрия предназначена для CAD и не заменяет расчёт под нагрузкой. [Дорожная карта](ROADMAP.md) · [Архитектура](ARCHITECTURE.md).
+**[Download a published plugin ZIP](https://github.com/Energy-Quant/GearsLab/releases)** · [User guide](configurator/README.md) · [What's new in 1.1.0](docs/RELEASE-1.1.md) · [Contributing](CONTRIBUTING.md) · [Apache 2.0](LICENSE)
 
-Проверка dev-сборки **0.17.0-dev.1** на SolidCraft **0.54.1**: [совместимость ZIP, форм и сохранённых моделей](configurator/COMPATIBILITY-0.54.1.md). [Правила сверки с upstream](AGENTS.md).
+![Hypoid pair built from the 1.1.0 ZIP on SolidCraft 0.60.0: copper pinion and blue wheel](docs/images/gearlab-110-hypoid.png)
 
-Dev-сборка **0.17.0-dev.2** заменяет стык цевок и кольца циклоидного статора касательными переходами к концентричной впадине: [исполнение статора](configurator/EPICYCLIC.md#исполнение-статора).
+*Built with GearLab 1.1.0: a 20/40 hypoid pair at +8 mm shaft offset. This is a view of the saved solids; the colours and hidden construction sketches are display settings.*
 
-В **0.17.0-dev.3** полная ширина венца шевронной планетарной передачи увеличена до 50 мм (две половины по 25 мм).
+## From a dialog to a gear pair
 
-В **0.17.0-dev.4** полная ширина венцов цилиндрических и планетарных передач и прямозубой рейки задаётся до 160 мм включительно. У конической пары ширина по образующей по-прежнему не должна превышать трети внешнего конусного расстояния. Допустимая нагрузка из этой границы не следует.
+1. Install the plugin ZIP under **Settings → Plugins**. In a new, empty design, choose **Model → GearLab → Cylindrical**.
+2. Select **Separate parts** and run the first dialog. For a spur pair, try **24 and 49 teeth, module 2 mm**, with zero profile shift. The pitch diameters are 48 and 98 mm, and the shaft centres are **73 mm** apart.
+3. Preview the result, then choose **Apply**. You get two components, `Pinion` and `Wheel`. To drive a pair from existing shafts, choose **Attach to model** instead; separate parts have no shaft joints.
 
-Пространственные конические и червячные передачи, их дискретизация и ограничения описаны в [Методы пространственных передач](configurator/SPATIAL.md).
+Here is the workflow on a different example: a **24/48 herringbone pair** with a 20° helix and a 10 mm face width. These are actual SolidCraft window captures from GearLab 0.15.0 on SolidCraft 0.53.0 (Russian UI), not screenshots of 1.1.0.
 
-Проверка от 4 декабря 2026: на хосте и CLI [SolidCraft v0.54.1](https://github.com/tangency-labs/solidcraft/releases/tag/v0.54.1) из ZIP dev.4 (`SHA-256 add5afee833a9d374a6e82dbd4956e9c18a48b3d3e31747081ac7f10a0e947b9`) построены девять сборок с шириной 160 мм: четыре цилиндрические, три планетарные, прямая рейка и прямозубая коническая пара. После повторного открытия проверены замкнутость тел, размеры и движение в заданное положение. Для конической пары `60/80`, `mₑ = 10 мм`, `Σ = 90°`, `Rₑ = 500 мм` ширина проверена по обоим концам каждого венца. Воспроизведение: `python3 configurator/check_face_width_160.py "$ZIP"` в изолированном профиле. Интерактивный GUI, пересечения за полный оборот и работа под нагрузкой для этих примеров не проверялись.
+![The parameter form and highlighted herringbone preview](docs/images/gearlab-window-preview.png)
+![The same pair after Apply, save and reopen; Pinion and Wheel are visible in the browser](docs/images/gearlab-window-built.png)
 
-## От установки до движения
+## What you can build
 
-Для Linux x86_64 плагин устанавливается ZIP-пакетом 1.0.0. Отдельный необязательный помощник `gearlab-player` для автоматического открытия исследования не входит в ZIP плагина и в выпуске 1.0.0 не обновлялся; новый `tar.gz` для него здесь не заявлен.
+![Four native assemblies: spur gears, planetary drive, cycloidal drive and globoid worm pair](docs/images/gearlab-drive-families.png)
 
-1. Установите `gearlab-configurator-1.0.0.zip` штатно через **Настройки → Плагины** SolidCraft.
-2. Если используете прежний необязательный помощник 0.16.0, распакуйте его отдельный `tar.gz`; после проверки полученного исполняемого файла выполните из каталога распаковки `./gearlab-player install`. В SolidCraft включите локальное подключение в **Настройки → ИИ (AI) → Agents through MCP → Let AI agents connect**. Установка и удаление подробно описаны в [player/INSTALL.md](player/INSTALL.md).
-3. Запускайте SolidCraft обычным ярлыком и оставьте один активный документ. На вкладке **Модель → GearLab** выберите семейство и режим **Отдельные детали** или **Привязать к модели**. Для привязки выберите базы по порядку валов; конструкционные оси выделите до открытия семейства.
-4. Задайте размеры, проверьте **Предпросмотр** и нажмите **Применить**. Для поддерживаемого привязанного механизма помощник открывает штатное исследование движения; нажмите **▶** в SolidCraft. Для сохранённой привязанной модели путь — **Модель → GearLab → Открыть плеер → Применить → ▶**. GearLab не эмулирует нажатие Play.
+| Family | Geometry and motion |
+| --- | --- |
+| Cylindrical | External involute spur, helical and herringbone pairs, with an option for a central relief groove. Start with tooth counts or a target ratio and centre distance. |
+| Rack and pinion | A finite straight rack with rotary-to-linear motion and a calculated usable stroke. |
+| Bevel and hypoid | Straight octoid or spherical-involute bevels, tangential and circular-arc bevels, and hypoids with signed shaft offset. |
+| Worm | Cylindrical ZA, ZN, ZI, ZK and ZC forms, or a Hindley-type globoid worm. Generate a worm alone or a worm and its mating wheel. |
+| Planetary | A fixed internal ring, sun input, planets and carrier output. Spur, helical and herringbone variants. |
+| Cycloidal | An eccentric, single disc and output, with individual stator pins or a one-piece stator. |
 
-Если помощник отсутствует, платформа не поддерживается или открыто несколько вкладок, используйте **Сборка → Исследование движения → GearLab motion → ▶**. Системный пользовательский path-unit ожидает события, а обработчик запускается только по запросу; постоянно работающего фонового процесса наблюдения нет. [Подробнее о выборе баз и движении](configurator/README.md#привязка-и-движение).
+![Tangential bevel, circular-arc bevel and positive-offset hypoid: complete pairs above and pinion tooth details below](docs/images/gearlab-spatial-pairs.png)
 
-## Что уже работает
+The tangential pair has a straight but inclined tooth trace. The circular bevel has curved teeth and intersecting axes. The hypoid teeth are also curved, but the axes **do not intersect**: the wheel is generated on the offset axes, not translated after construction. See the [gallery notes](docs/GALLERY.md) for image provenance and display settings.
 
-- прямозубая, косозубая, шевронная с канавкой и цельная шевронная внешние цилиндрические пары;
-- тангенциальная и круговая конические пары, гипоидная пара со смещением осей обоих знаков;
-- цилиндрический червяк ZA, ZN, ZI, ZK или ZC либо глобоидный червяк; одиночный червяк или пара с колесом;
-- выбор компоновки по числам зубьев или по межосевому расстоянию и целевому передаточному отношению;
-- стандартные ряды модулей и пользовательский модуль;
-- базовые профили ISO/ГОСТ и пользовательская эвольвента;
-- пояснения к изменению параметров прямо в форме;
-- справочные пресеты материалов с возможностью уточнения свойств;
-- для прямозубой пары — эскизная проверка изгиба по Льюису и контактного давления по Герцу;
-- нативные редактируемые компоненты `Pinion` и `Wheel`; при привязке — валовые сопряжения и кинематическая связь по делительным радиусам;
-- измерение межосевого расстояния по осям, цилиндрическим граням и круглым кромкам;
-- привязка построения к двум параллельным осям в уже открытой модели: первая опора задаёт ось шестерни, вторая — ось колеса;
-- планетарная с неподвижной короной и прямыми, косыми или шевронными зубьями; однодисковая циклоидно-цевочная передача;
-- прямозубая рейка с шестернёй: делительная прямая, расчёт рабочего хода и связь вращения с перемещением.
+## Engineering limits
 
-Подробное описание расчётов, источников, ограничений и проверок: [configurator/README.md](configurator/README.md), а методы и нормативные границы — в [configurator/METHODS.md](configurator/METHODS.md). Справочный расчёт прямозубой конической и цилиндрической червячной пары: [границы и дальнейшие шаги](configurator/SPATIAL.md). Планетарная и циклоидная схемы: [кинематика, дискретизация и ограничения](configurator/EPICYCLIC.md).
+Module series and basic rack profiles are separate choices. The 25° full-depth and 20° stub options are project profiles, not standards. A closed solid and a correct motion ratio are not proof of continuous contact, load capacity or manufacturability. The [engineering notes](docs/GEOMETRY.md) distinguish measured results from visual comparisons and unverified behaviour.
 
-## Важные ограничения
+The plugin ZIP does not require the optional Linux motion-study helper. Without it, open **Assemble → Motion Study → GearLab motion** for a supported attached assembly. The helper is separately versioned; it is not part of plugin 1.1.0.
 
-GearLab пока не является сертифицированным расчётом редуктора или подтверждением изготовляемости.
+## Build from source
 
-В частности, не проверяются реальное пятно контакта, станочная переходная кривая, интерференция с учётом допусков, усталость, питтинг, динамика, перекос, смазка, ресурс и соответствие ISO 6336. Предварительная статическая оценка применима только к внешней прямозубой цилиндрической паре в [ограниченной области](configurator/README.md#прочность-только-прямозубая-пара). На другие типы зубьев и семейства она не распространяется.
-
-В форме **Коническая и гипоидная** варианты `oblique`, `circular`, `hypoid` строят зубчатые тела и поддерживают привязку. Только старая команда `spatial-layout` ограничена габаритами и линиями. Одиночный червяк без колеса не устанавливается как привод. Отдельная команда **«По осям модели»** сохранена для измерения межосевого и одноразовой установки цилиндрической пары.
-
-## Сборка из исходников
-
-Из корня репозитория нужны Rust с target `wasm32-unknown-unknown`, `wasm-tools` и `solidcraft-cli`:
+With Rust, the `wasm32-unknown-unknown` target, `wasm-tools` and `solidcraft-cli` on `PATH`, run from the repository root:
 
 ```sh
-cargo run --locked --manifest-path xtask/Cargo.toml -- package "$PWD/artifacts/release-100"
-cargo build --locked --release --manifest-path player/Cargo.toml
+cargo run --locked --manifest-path xtask/Cargo.toml -- package "$PWD/artifacts/release-110"
 ```
 
-Первая команда собирает и проверяет ZIP `artifacts/release-100/gearlab-configurator-1.0.0.zip`, вторая — бинарник `player/target/release/gearlab-player`. Помощник не входит в ZIP плагина и не обновлялся в этом выпуске; новый tar.gz не создаётся. Команды не устанавливают и не публикуют продукт. [Дополнительные проверки](configurator/README.md#воспроизвести-проверки).
-
-## Структура
-
-- `configurator/` — плагин и инструменты проверок;
-- `xtask/` и `player/` — упаковка ZIP и обработчик открытия исследования;
-- `spike/` — этап 0, проверка возможностей SolidCraft SDK на связанной сборке;
-- `ARCHITECTURE.md` — целевая архитектура продукта;
-- `ROADMAP.md` — дорожная карта до v1;
-- `artifacts/` — локально генерируемые пакеты, модели и протоколы; в Git не входят.
-
-## Лицензия
-
-[Apache-2.0](LICENSE)
+The output is `artifacts/release-110/gearlab-configurator-1.1.0.zip`. This does not install or publish the plugin. See the [compatibility rules](AGENTS.md) for checking the actual ZIP in an isolated profile. The [prior Russian overview](README.ru.md) and [detailed Russian field reference](configurator/README.ru.md) remain available.

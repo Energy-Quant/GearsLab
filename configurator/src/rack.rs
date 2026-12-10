@@ -1,5 +1,6 @@
 //! Straight rack and involute pinion: analytical draft, native solids and rack-pinion kinematics.
-use crate::spur::{Gear, Invalid, STANDARD_MODULES, invalid};
+use crate::spur::{Gear, Invalid, invalid};
+use crate::tooth_catalog::module_and_profile;
 use crate::{PluginError, Progress, field, host, outline, preview, reference};
 use serde_json::{Value, json};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -54,26 +55,7 @@ impl Rack {
                 Err(invalid(key, "Введите целое число зубьев."))
             }
         };
-        let m = match v["series"].as_str().unwrap_or("iso") {
-            "custom" => number("custom_module_mm", 2.0, 1.0, 10.0)?,
-            "iso" | "gost" | "din" => v["standard_module"]
-                .as_str()
-                .unwrap_or("2")
-                .parse::<f64>()
-                .ok()
-                .filter(|m| STANDARD_MODULES.contains(m))
-                .ok_or_else(|| invalid("standard_module", "Выберите модуль из доступного ряда."))?,
-            _ => return Err(invalid("series", "Неизвестный источник модуля.")),
-        };
-        let (angle_deg, ha, c) = match v["profile"].as_str().unwrap_or("iso53") {
-            "iso53" | "gost13755" => (20.0, 1.0, 0.25),
-            "custom" => (
-                number("pressure_angle_deg", 20.0, 15.0, 25.0)?,
-                number("addendum_coeff", 1.0, 0.8, 1.2)?,
-                number("clearance_coeff", 0.25, 0.2, 0.4)?,
-            ),
-            _ => return Err(invalid("profile", "Неизвестный исходный профиль.")),
-        };
+        let (m, angle_deg, ha, c) = module_and_profile(v)?;
         let alpha = angle_deg.to_radians();
         let z = whole("pinion_teeth", 20.0, 6.0, 100.0)?;
         // Zero shift: the rack tip line must not pass the interference point of the pinion.
@@ -203,14 +185,14 @@ impl Rack {
         points
     }
 
-    pub(crate) fn report(&self) -> Value {
+    pub(crate) fn report(&self, v: &Value) -> Value {
         let g = self.pinion;
         let m = self.module;
         let r = g.pitch;
         let [lo, hi] = self.stroke_deg();
         json!({
             "format":1, "type":"rack_and_pinion", "status":"geometry_draft_not_rated", "rated":false,
-            "method":METHOD, "module_mm":m, "pressure_angle_deg":self.alpha.to_degrees(),
+            "method":METHOD, "profile":v["profile"].as_str().unwrap_or("iso53"), "module_source":v["series"].as_str().unwrap_or("iso"), "module_mm":m, "pressure_angle_deg":self.alpha.to_degrees(),
             "addendum_coeff":self.addendum, "clearance_coeff":self.clearance, "profile_shift":0.0,
             "width_mm":self.width, "nominal_backlash_mm":self.backlash, "contact_ratio":self.contact_ratio,
             "travel_per_rev_mm":2.0*PI*r, "mm_per_rad":r,
@@ -468,7 +450,7 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
     if linked {
         require_free_joint_names()?;
     }
-    let mut report = rack.report();
+    let mut report = rack.report(&v);
     if let Some(mode) = v.get("build_mode") {
         report["build_mode"] = mode.clone();
     }
@@ -599,7 +581,7 @@ mod tests {
         let tan = 20f64.to_radians().tan();
         assert!((rack.tip_half - (0.25 * PI * m - m * tan)).abs() < 1e-12);
         assert!((rack.root_half - (0.25 * PI * m + 1.25 * m * tan)).abs() < 1e-12);
-        let report = rack.report();
+        let report = rack.report(&json!({}));
         assert!((report["mm_per_rad"].as_f64().unwrap() - 20.0).abs() < 1e-12);
         assert!((report["travel_per_rev_mm"].as_f64().unwrap() - 40.0 * PI).abs() < 1e-9);
         let [lo, hi] = rack.stroke;
@@ -608,6 +590,38 @@ mod tests {
         assert!((hi - (12.0 * PI * m - reach)).abs() < 1e-9);
         assert!(rack.contact_ratio > 1.4 && rack.contact_ratio < 1.8);
         assert!((rack.stroke_deg()[1] - hi.to_degrees() / 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn project_profiles_change_geometry_and_are_reported() {
+        let base = Rack::solve(&json!({})).unwrap();
+        let full25 = Rack::solve(&json!({"profile":"project25full"})).unwrap();
+        assert!(full25.pinion.base < base.pinion.base);
+        assert!((full25.pinion.tip - base.pinion.tip).abs() < 1e-12);
+        let stub = Rack::solve(&json!({"profile":"project20stub"})).unwrap();
+        assert!(stub.pinion.tip < base.pinion.tip);
+        assert!(stub.pinion.root > base.pinion.root);
+        assert!(stub.rack_tip() < base.rack_tip());
+        let params = json!({"series":"gost2","gost2_module":"2.75","profile":"project20stub"});
+        let rack = Rack::solve(&params).unwrap();
+        let report = rack.report(&params);
+        assert_eq!(report["module_source"], "gost2");
+        assert_eq!(report["profile"], "project20stub");
+        assert!((report["module_mm"].as_f64().unwrap() - 2.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn project_profiles_keep_undercut_limits() {
+        assert_eq!(
+            Rack::solve(&json!({"profile":"project25full","pinion_teeth":11})).unwrap_err().field,
+            "pinion_teeth"
+        );
+        assert!(Rack::solve(&json!({"profile":"project25full","pinion_teeth":12})).is_ok());
+        assert_eq!(
+            Rack::solve(&json!({"profile":"project20stub","pinion_teeth":13})).unwrap_err().field,
+            "pinion_teeth"
+        );
+        assert!(Rack::solve(&json!({"profile":"project20stub","pinion_teeth":14})).is_ok());
     }
 
     #[test]
