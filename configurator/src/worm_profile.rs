@@ -4,7 +4,7 @@
 //! versions.  The other ISO 10828 form classes are sampled once over the whole
 //! hobbing radius interval; contact bisection then interpolates immutable data
 //! instead of running nonlinear envelope searches in its hot path.
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr, trf};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl Kind {
             "zc" => Ok(Self::Zc),
             _ => Err(invalid(
                 "worm_profile",
-                "Выберите профиль ZA, ZN, ZI, ZK или ZC.",
+                tr("Выберите профиль ZA, ZN, ZI, ZK или ZC.", "Select a ZA, ZN, ZI, ZK, or ZC profile."),
             )),
         }
     }
@@ -367,21 +367,28 @@ impl Profile {
             }));
         }
         if !(rmin.is_finite() && rmax.is_finite() && rmin > 0.0 && rmax > rmin) {
-            return Err(invalid_profile(
+            return Err(invalid_profile(tr(
                 "Некорректный рабочий радиус профиля червяка.",
-            ));
+                "Invalid working radius of the worm profile.",
+            )));
         }
         if matches!(kind, Kind::Zk | Kind::Zc) {
             if !(20.0..=400.0).contains(&tool_diameter) {
                 return Err(invalid(
                     "tool_diameter_mm",
-                    "Допустимый диаметр инструмента: 20–400 мм.",
+                    tr(
+                        "Допустимый диаметр инструмента: 20–400 мм.",
+                        "Allowed tool diameter: 20–400 mm.",
+                    ),
                 ));
             }
             if kind == Kind::Zc && !(0.5..=2000.0).contains(&arc_radius) {
                 return Err(invalid(
                     "tool_arc_radius_mm",
-                    "Радиус дуги инструмента ZC: 0,5–2000 мм. Это кривизна режущей дуги, а не радиус корпуса инструмента; при складке огибающей обычно выбирают больший радиус, например 100 мм.",
+                    tr(
+                        "Радиус дуги инструмента ZC: 0,5–2000 мм. Это кривизна режущей дуги, а не радиус корпуса инструмента; при складке огибающей обычно выбирают больший радиус, например 100 мм.",
+                        "ZC tool arc radius: 0.5–2000 mm. This is the cutting-arc curvature, not the tool-body radius; when the envelope folds, a larger radius such as 100 mm is usually chosen.",
+                    ),
                 ));
             }
         }
@@ -390,8 +397,9 @@ impl Profile {
         if kind == Kind::Zi {
             let rb = zi_geometry(pitch_radius, h, alpha_x);
             if rmin < rb * (1.0 + 1e-10) {
-                return Err(invalid_profile(format!(
+                return Err(invalid_profile(trf!(
                     "Для ZI обнажается область ниже основного цилиндра Ø{:.3} мм. Увеличьте диаметр впадин или измените угол/подъём; скрытый срез не подставляется.",
+                    "For ZI the region below the base cylinder Ø{:.3} mm is exposed. Increase the root diameter or change the angle/lead; the hidden cut is not substituted.",
                     2.0 * rb
                 )));
             }
@@ -420,9 +428,10 @@ impl Profile {
             })
             .flatten();
         if rotary && pitch_groove.is_none() {
-            return Err(invalid_profile(
+            return Err(invalid_profile(tr(
                 "Профиль не определён на делительном радиусе.",
-            ));
+                "The profile is not defined at the pitch radius.",
+            )));
         }
         let mut widths = Vec::with_capacity(n_samples + 1);
         for i in 0..=n_samples {
@@ -453,9 +462,10 @@ impl Profile {
             }
             .filter(|w| w.is_finite())
             .ok_or_else(|| {
-                invalid_profile(
+                invalid_profile(tr(
                     "Профиль инструмента не имеет действительной огибающей на рабочем радиусе. Измените диаметр, угол или параметры инструмента.",
-                )
+                    "The tool profile has no real envelope at the working radius. Change the diameter, angle, or tool parameters.",
+                ))
             })?;
             widths.push(width);
         }
@@ -472,12 +482,18 @@ impl Profile {
                 tool_diameter,
                 arc_radius,
             )
-            .ok_or_else(|| invalid_profile("Профиль не определён на делительном радиусе."))?
+            .ok_or_else(|| {
+                invalid_profile(tr(
+                    "Профиль не определён на делительном радиусе.",
+                    "The profile is not defined at the pitch radius.",
+                ))
+            })?
         };
         if (at_pitch - pitch / 4.0).abs() > 1e-5 * pitch {
-            return Err(invalid_profile(
+            return Err(invalid_profile(tr(
                 "Численный профиль не нормализуется к делительной полуширине.",
-            ));
+                "The numeric profile does not normalize to the pitch half-width.",
+            )));
         }
         let mut samples = Vec::with_capacity(n_samples + 1);
         for i in 0..=n_samples {

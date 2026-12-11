@@ -1,5 +1,5 @@
 //! Contact and trimmed wheel sections for a right-hand cylindrical ZA worm at 90 degrees.
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr, trf};
 use crate::worm_profile::{Kind as ProfileKind, Profile};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
@@ -158,13 +158,19 @@ impl Cutter {
         if teeth > 72 {
             return Err(invalid(
                 "wheel_teeth",
-                "3D-построение червячного колеса ограничено 72 зубьями.",
+                tr(
+                    "3D-построение червячного колеса ограничено 72 зубьями.",
+                    "The 3D worm-wheel build is limited to 72 teeth.",
+                ),
             ));
         }
         if root <= 0.0 || face_width >= 2.0 * throat {
             return Err(invalid(
                 "wheel_face_width_mm",
-                "Для этой 3D-модели нужны положительный радиус основания и ширина меньше диаметра горловины.",
+                tr(
+                    "Для этой 3D-модели нужны положительный радиус основания и ширина меньше диаметра горловины.",
+                    "This 3D model needs a positive base radius and a width smaller than the throat diameter.",
+                ),
             ));
         }
         let hob_min = worm_root;
@@ -173,7 +179,10 @@ impl Cutter {
         let bad_section = || {
             invalid(
                 "wheel_face_width_mm",
-                "Нет гладкой рабочей ветви на всей ширине венца. Уменьшите ширину либо измените геометрию червяка.",
+                tr(
+                    "Нет гладкой рабочей ветви на всей ширине венца. Уменьшите ширину либо измените геометрию червяка.",
+                    "No smooth working branch over the whole rim width. Reduce the width or change the worm geometry.",
+                ),
             )
         };
         // The throat torus is trimmed by the outer blank cylinder. Put a section on the trim
@@ -235,7 +244,10 @@ impl Cutter {
                         return Err(if self.profile.kind() == crate::worm_profile::Kind::Zc {
                             invalid(
                                 "tool_arc_radius_mm",
-                                "Огибающая ZC имеет складку в рабочем интервале колеса. Увеличьте радиус кривизны дуги (ориентир — 100 мм и более) либо измените угол/подъём; уменьшение ширины венца не исправляет этот профиль.",
+                                tr(
+                                    "Огибающая ZC имеет складку в рабочем интервале колеса. Увеличьте радиус кривизны дуги (ориентир — 100 мм и более) либо измените угол/подъём; уменьшение ширины венца не исправляет этот профиль.",
+                                    "The ZC envelope folds inside the wheel working interval. Increase the arc curvature radius (guideline — 100 mm or more) or change the angle/lead; reducing the rim width does not fix this profile.",
+                                ),
                             )
                         } else {
                             bad_section()
@@ -317,8 +329,9 @@ impl Cutter {
         if reach > worm_length / 2.0 - 0.05 * m {
             return Err(invalid(
                 "worm_length_mm",
-                format!(
+                trf!(
                     "Контакт занимает ±{reach:.2} мм по оси червяка: нужна длина нарезки не менее {:.1} мм. Увеличьте длину или уменьшите ширину венца.",
+                    "Contact spans ±{reach:.2} mm along the worm axis: a cutting length of at least {:.1} mm is needed. Increase the length or reduce the rim width.",
                     (2.0 * (reach + 0.05 * m) * 10.0).ceil() / 10.0
                 ),
             ));

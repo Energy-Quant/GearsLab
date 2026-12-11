@@ -1,6 +1,8 @@
+use crate::spur::tr;
+use crate::bevel::stock::{self, Stock};
 use crate::{
     PluginError, Progress, bevel, closed_pair_valid, field, host, invalid, model_kinematics,
-    attachment, move_placed_occurrence, preview, reference, workflow,
+    attachment, manufacture, move_placed_occurrence, preview, reference, workflow,
 };
 use serde_json::{Value, json};
 
@@ -8,6 +10,7 @@ fn member(
     name: &str,
     rim: &bevel::Rim,
     blank: &bevel::FaceBlank,
+    backing: &Stock,
     teeth: u32,
 ) -> Result<u64, PluginError> {
     let comp = host(
@@ -60,6 +63,8 @@ fn member(
         "solid.pattern.circular",
         json!({"bodies":[name],"join":true,"axis":"Z","count":teeth,"name":format!("{name} teeth")}),
     )?;
+    let sketch = backing.add(name)?;
+    stock::hide_sketch(&comp, sketch)?;
     Ok(id)
 }
 
@@ -72,7 +77,7 @@ pub(super) fn run(v: &Value, mut report: Value, octoid: bool) -> Result<String, 
     if !(0.0..=1.0).contains(&backlash) {
         return Err(field(invalid(
             "backlash_mm",
-            "Допустимый боковой зазор: 0–1 мм.",
+            tr("Допустимый боковой зазор: 0–1 мм.", "Allowed backlash: 0–1 mm."),
         )));
     }
     let rim = |i: usize| {
@@ -91,7 +96,13 @@ pub(super) fn run(v: &Value, mut report: Value, octoid: bool) -> Result<String, 
         let coeff = |key| {
             let h = reference::number(v, key, 1.0)?;
             if !(0.35..=1.65).contains(&h) {
-                return Err(invalid(key, "Допустимый коэффициент головки: 0,35–1,65."));
+                return Err(invalid(
+                    key,
+                    tr(
+                        "Допустимый коэффициент головки: 0,35–1,65.",
+                        "Allowed addendum coefficient: 0.35–1.65.",
+                    ),
+                ));
             }
             Ok(h)
         };
@@ -143,34 +154,70 @@ pub(super) fn run(v: &Value, mut report: Value, octoid: bool) -> Result<String, 
     } else {
         [rim(0)?, rim(1)?]
     };
+    let requirement = stock::sizing(spec.teeth, r.mean_diameter, Some(0.)).map_err(field)?;
+    let trims = blanks.each_ref().map(bevel::FaceBlank::meridian);
+    let plan = |i| Stock::new(i, &trims[i], r.pitch_angle_deg[i].to_radians(), requirement);
+    let stock = [plan(0).map_err(field)?, plan(1).map_err(field)?];
+    stock::check_pair(
+        &stock,
+        [&trims[0], &trims[1]],
+        [Some(pinion.enclosing_cone_slope()), Some(wheel.enclosing_cone_slope())],
+        spec.shaft_angle_deg.to_radians(),
+        0.,
+    ).map_err(field)?;
+    report["root_backing"] = stock::report(requirement, &stock);
     let wheel_pose = bevel::wheel_pose(spec.shaft_angle_deg, spec.teeth[1]);
     let origin = [0.; 3];
     let pinion_axis = [0., 0., 1.];
     let wheel_axis = wheel_pose.map(|row| row[2]);
     let att = if workflow::attached(v) {
-        Some(attachment::prepare(v, &[
-            attachment::Shaft { point: origin, axis: pinion_axis },
-            attachment::Shaft { point: origin, axis: wheel_axis },
-        ])?)
-    } else { None };
+        let seats = stock.each_ref().map(|backing| Some(backing.seats));
+        Some(attachment::prepare_seated(
+            v,
+            &[
+                attachment::Shaft {
+                    point: origin,
+                    axis: pinion_axis,
+                },
+                attachment::Shaft {
+                    point: origin,
+                    axis: wheel_axis,
+                },
+            ],
+            &seats,
+        )?)
+    } else {
+        None
+    };
+    let target = if let Some(att) = &att {
+        manufacture::target(v, att, &[Some("Pinion"), Some("Wheel")])?
+    } else {
+        None
+    };
     if workflow::parts(v) || att.is_some() {
         report["build_mode"] = v["build_mode"].clone();
     }
-    let mut progress = Progress::new(4, "шестерня");
-    let a = member("Pinion", &pinion, &blanks[0], spec.teeth[0])?;
-    progress.complete("колесо");
-    let b = member("Wheel", &wheel, &blanks[1], spec.teeth[1])?;
-    progress.complete("компоновка");
+    if is_preview && let Some(t) = target.as_ref() {
+        return Ok(manufacture::preview_report(t, report));
+    }
+    let mut progress = Progress::new(4, tr("шестерня", "pinion"));
+    let a = member("Pinion", &pinion, &blanks[0], &stock[0], spec.teeth[0])?;
+    progress.complete(tr("колесо", "wheel"));
+    let b = member("Wheel", &wheel, &blanks[1], &stock[1], spec.teeth[1])?;
+    progress.complete(tr("компоновка", "layout"));
     host("component.activate", json!({"component":0}))?;
     if let Some(frame) = &att {
         move_placed_occurrence(a, frame.pose(attachment::IDENTITY))?;
     }
     move_placed_occurrence(b, att.as_ref().map_or(wheel_pose, |f| f.pose(wheel_pose)))?;
-    progress.complete(if is_preview || workflow::parts(v) {
-        "проверка"
+    progress.complete(if is_preview || workflow::parts(v) || target.is_some() {
+        tr("проверка", "check")
     } else {
-        "связи"
+        tr("связи", "joints")
     });
+    if let Some(target) = target {
+        return manufacture::finish(&target, report, &mut progress, is_preview);
+    }
     if is_preview {
         return preview::finish(report, &mut progress);
     }
@@ -196,6 +243,6 @@ pub(super) fn run(v: &Value, mut report: Value, octoid: bool) -> Result<String, 
     host("view.fit", json!({}))?;
     report["geometry_generated"] = json!(true);
     host("storage.set", json!({"document":report}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }

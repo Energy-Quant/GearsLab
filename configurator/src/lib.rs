@@ -8,6 +8,9 @@ mod epicyclic;
 mod epicyclic_cad;
 mod globoid;
 mod globoid_cad;
+mod guidance;
+mod i18n;
+mod manufacture;
 mod materials;
 mod panel;
 mod preview;
@@ -32,7 +35,7 @@ use cylindrical::{Helix, Kind, nominal_normal_force, solve_pair};
 use exports::craft::plugin::{dialog_provider, entry};
 use materials::{Material, Properties, StaticEstimate};
 use serde_json::{Value, json};
-use spur::{Gear, Input, Invalid, Layout, Solved, invalid};
+use spur::{Gear, Input, Invalid, Layout, Solved, invalid, tr, trf};
 use std::f64::consts::{PI, TAU};
 use strength::{Assessment, Case, Status};
 
@@ -61,11 +64,16 @@ impl Progress {
     }
 }
 
-fn read(value: &Value) -> Result<Input, Invalid> {
+fn read(value: &Value, shaft_center: Option<f64>) -> Result<Input, Invalid> {
     let number = |key: &'static str, default: f64, min: f64, max: f64| {
         let x = value.get(key).map_or(Some(default), Value::as_f64);
         x.filter(|x| (min..=max).contains(x))
-            .ok_or_else(|| invalid(key, format!("Допустимый диапазон: {min}–{max}.")))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    trf!("Допустимый диапазон: {min}–{max}.", "Allowed range: {min}–{max}."),
+                )
+            })
     };
     let whole = |key, default| match number(
         key,
@@ -74,17 +82,37 @@ fn read(value: &Value) -> Result<Input, Invalid> {
         f64::from(spur::MAX_TEETH),
     )? {
         x if x.fract() == 0.0 => Ok(x as u32),
-        _ => Err(invalid(key, "Введите целое число зубьев.")),
+        _ => Err(invalid(
+            key,
+            tr("Введите целое число зубьев.", "Enter a whole number of teeth."),
+        )),
     };
     let (module, angle_deg, addendum, clearance) = tooth_catalog::module_and_profile(value)?;
     let layout = match value["layout"].as_str().unwrap_or("teeth") {
         "teeth" => Layout::Teeth(whole("pinion_teeth", 24.0)?, whole("wheel_teeth", 48.0)?),
-        "center" => Layout::FixedCenter {
-            mm: number("center_mm", 72.0, 12.0, 1000.0)?,
+        mode @ ("center" | "shafts") => Layout::FixedCenter {
+            mm: if mode == "shafts" {
+                shaft_center.ok_or_else(|| {
+                    invalid("layout", tr(
+                        "Выберите режим «Привязать к модели» и укажите два вала.",
+                        "Choose Attach to model and pick two shafts.",
+                    ))
+                })?
+            } else {
+                number("center_mm", 72.0, 12.0, 1000.0)?
+            },
             ratio: number("target_ratio", 2.0, 1.0, 8.0)?,
             error_pct: number("ratio_tolerance_pct", 0.1, 0.0, 5.0)?,
         },
-        _ => return Err(invalid("layout", "Неизвестный способ задания передачи.")),
+        _ => {
+            return Err(invalid(
+                "layout",
+                tr(
+                    "Неизвестный способ задания передачи.",
+                    "Unknown way of specifying the transmission.",
+                ),
+            ));
+        }
     };
     Ok(Input {
         module,
@@ -112,14 +140,22 @@ fn read_kind(v: &Value) -> Result<Kind, Invalid> {
     if !matches!(kind, Some("helical" | "double_helical" | "herringbone")) {
         return Err(invalid(
             "transmission_type",
-            "Выберите тип цилиндрической передачи.",
+            tr(
+                "Выберите тип цилиндрической передачи.",
+                "Select the cylindrical transmission type.",
+            ),
         ));
     }
     let number = |key: &'static str, default, min, max| {
         v.get(key)
             .map_or(Some(default), Value::as_f64)
             .filter(|x| (min..=max).contains(x))
-            .ok_or_else(|| invalid(key, format!("Допустимый диапазон: {min}–{max}.")))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    trf!("Допустимый диапазон: {min}–{max}.", "Allowed range: {min}–{max}."),
+                )
+            })
     };
     let beta_deg = number("helix_angle_deg", 20.0, 5.0, 35.0)?;
     let hand = match v.get("pinion_hand").map_or(Some("right"), Value::as_str) {
@@ -128,7 +164,10 @@ fn read_kind(v: &Value) -> Result<Kind, Invalid> {
         _ => {
             return Err(invalid(
                 "pinion_hand",
-                "Выберите направление зубьев шестерни.",
+                tr(
+                    "Выберите направление зубьев шестерни.",
+                    "Select the pinion tooth hand.",
+                ),
             ));
         }
     };
@@ -203,7 +242,10 @@ fn read_case(
             .ok_or_else(|| {
                 invalid(
                     key,
-                    format!("Оставьте 0 (не задано) или введите значение от {min} до {max}."),
+                    trf!(
+                        "Оставьте 0 (не задано) или введите значение от {min} до {max}.",
+                        "Leave 0 (not set) or enter a value from {min} to {max}."
+                    ),
                 )
             }),
     };
@@ -231,7 +273,10 @@ fn read_case(
             _ => {
                 return Err(invalid(
                     "material_mode",
-                    "Неизвестный способ задания материала.",
+                    tr(
+                        "Неизвестный способ задания материала.",
+                        "Unknown way of specifying the material.",
+                    ),
                 ));
             }
         },
@@ -262,13 +307,23 @@ fn read_case(
         Some(v) => v
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| invalid(key, "Выберите материал из списка.")),
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    tr("Выберите материал из списка.", "Select a material from the list."),
+                )
+            }),
     };
     let grade = |key: &'static str, id: &str| match id {
         "unknown" => Ok(None),
         _ => materials::lookup(id)
             .map(Some)
-            .ok_or_else(|| invalid(key, "Выберите материал из списка.")),
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    tr("Выберите материал из списка.", "Select a material from the list."),
+                )
+            }),
     };
     let mut pinion = Material {
         grade: grade("material_pinion", &selected("material_pinion", "unknown")?)?,
@@ -308,7 +363,10 @@ fn read_case(
                 .ok_or_else(|| {
                     invalid(
                         "target_torque_reserve",
-                        "Введите запас по моменту от 1 до 10.",
+                        tr(
+                            "Введите запас по моменту от 1 до 10.",
+                            "Enter a torque reserve from 1 to 10.",
+                        ),
                     )
                 })?;
         }
@@ -325,19 +383,56 @@ fn read_case(
     ))
 }
 
-fn calculate(value: &Value) -> Result<Study, Invalid> {
-    let input = read(value)?;
+fn calculate(value: &Value, shaft_center: Option<f64>) -> Result<Study, Invalid> {
+    let by_shafts = value["layout"] == "shafts";
+    let series = value["series"].as_str().unwrap_or("iso");
+    let row = by_shafts.then(|| tooth_catalog::row(series)).flatten();
+    // The catalog supplies the initial module and validates the selected profile.
+    // An editable module from a previous layout has no bearing on an automatic row.
+    let mut automatic = None;
+    if let Some(row) = row.filter(|row| value.get(row.field).is_some()) {
+        let mut effective = value.clone();
+        effective.as_object_mut().unwrap().remove(row.field);
+        automatic = Some(effective);
+    }
+    let input = read(automatic.as_ref().unwrap_or(value), shaft_center)?;
     if let Some(b) = binding(value)? {
         let center = b.parallel()?.center;
         if !matches!(input.layout, Layout::FixedCenter { mm, .. } if (mm-center).abs() <= 1e-9) {
             return Err(invalid(
                 "center_mm",
-                "При привязке межосевое задают выбранные оси. Закройте форму для выбора других осей.",
+                tr(
+                    "При привязке межосевое задают выбранные оси. Закройте форму для выбора других осей.",
+                    "When bound, the center distance is set by the selected axes. Close the form to pick other axes.",
+                ),
             ));
         }
     }
     let kind = read_kind(value)?;
-    let (design, helix) = solve_pair(input, kind)?;
+    let (input, design, helix) = if by_shafts {
+        let modules = row.map_or(std::slice::from_ref(&input.module), |row| row.modules);
+        cylindrical::fit_module(input, kind, modules)?
+    } else {
+        if let (Some(measured), Layout::FixedCenter { mm, .. }) = (shaft_center, input.layout) {
+            check_shaft_distance(mm, measured)?;
+        }
+        let (design, helix) = solve_pair(input, kind).map_err(|mut error| {
+            if shaft_center.is_some()
+                && matches!(input.layout, Layout::FixedCenter { .. })
+                && series != "custom"
+            {
+                error.message.push_str(tr(
+                    " Чтобы подобрать модуль этого ряда, выберите «По выбранным валам (автомодуль)».",
+                    " To search this module series, choose “By selected shafts (auto module)”.",
+                ));
+            }
+            error
+        })?;
+        if let Some(measured) = shaft_center {
+            check_shaft_distance(design.center, measured)?;
+        }
+        (input, design, helix)
+    };
     let (load_case, material_mode, steel) = read_case(value, input.torque.is_some())?;
     let strength = if helix.is_none() {
         strength::assess(input, &design, load_case)
@@ -364,40 +459,69 @@ fn calculate(value: &Value) -> Result<Study, Invalid> {
     })
 }
 
+fn check_shaft_distance(requested: f64, measured: f64) -> Result<(), Invalid> {
+    if (requested - measured).abs() < attachment::MM {
+        return Ok(());
+    }
+    Err(invalid("center_mm", trf!(
+        "Межосевое пары {requested:.3} мм, измеренное между валами {measured:.3} мм. Задайте измеренное расстояние, выберите «По выбранным валам (автомодуль)» или замените базы.",
+        "The pair centre distance is {requested:.3} mm and the measured shaft distance is {measured:.3} mm. Enter the measured distance, choose “By selected shafts (auto module)”, or pick different references.",
+    )))
+}
+
 const CHECK_KEYS: [&str; 3] = ["pinion_bending", "wheel_bending", "pitch_contact"];
-const CHECK_LABELS: [&str; 3] = ["изгиб z₁", "изгиб z₂", "контакт"];
+const CHECK_LABELS: [(&str, &str); 3] = [
+    ("изгиб z₁", "bending z₁"),
+    ("изгиб z₂", "bending z₂"),
+    ("контакт", "contact"),
+];
 
 fn strength_status(status: &Status) -> (&'static str, &'static str, &'static str) {
     match status {
         Status::OutsideScope => (
             "outside_scope",
-            "Вне метода",
-            "Вне метода: нужны 20°, головка 1m, зазор 0,25m и нулевой боковой люфт модели.",
+            tr("Вне метода", "Outside method"),
+            tr(
+                "Вне метода: нужны 20°, головка 1m, зазор 0,25m и нулевой боковой люфт модели.",
+                "Outside the method: needs 20°, addendum 1m, clearance 0.25m, and zero model backlash.",
+            ),
         ),
         Status::MissingTorque => (
             "missing_torque",
-            "Задайте момент",
-            "Задайте момент на шестерне.",
+            tr("Задайте момент", "Set the torque"),
+            tr("Задайте момент на шестерне.", "Set the torque on the pinion."),
         ),
         Status::MissingElasticData => (
             "missing_elastic_data",
-            "Нужны E и ν",
-            "Для контакта нужны E и ν обоих материалов.",
+            tr("Нужны E и ν", "E and ν needed"),
+            tr(
+                "Для контакта нужны E и ν обоих материалов.",
+                "Contact needs E and ν of both materials.",
+            ),
         ),
         Status::MissingLimits => (
             "missing_limits",
-            "Задайте пределы",
-            "Напряжения рассчитаны; для сравнения задайте пределы.",
+            tr("Задайте пределы", "Set the limits"),
+            tr(
+                "Напряжения рассчитаны; для сравнения задайте пределы.",
+                "Stresses computed; set limits to compare.",
+            ),
         ),
         Status::LimitExceeded => (
             "limit_exceeded",
-            "Предел превышен",
-            "Введённый предел превышен (номинальная модель).",
+            tr("Предел превышен", "Limit exceeded"),
+            tr(
+                "Введённый предел превышен (номинальная модель).",
+                "The entered limit is exceeded (nominal model).",
+            ),
         ),
         Status::WithinSuppliedLimits => (
             "within_supplied_limits",
-            "В пределах (эскиз)",
-            "Номинальные напряжения в заданных пределах. Не допуск к работе.",
+            tr("В пределах (эскиз)", "Within limits (sketch)"),
+            tr(
+                "Номинальные напряжения в заданных пределах. Не допуск к работе.",
+                "Nominal stresses within the given limits. Not a release for service.",
+            ),
         ),
     }
 }
@@ -407,8 +531,13 @@ fn format_stress(check: Option<&strength::Check>) -> String {
         return "—".into();
     };
     match check.limit_mpa {
-        Some(limit) => format!("{:.1} / {:.1} МПа", check.stress_mpa, limit),
-        None => format!("{:.1} МПа", check.stress_mpa),
+        Some(limit) => trf!(
+            "{:.1} / {:.1} МПа",
+            "{:.1} / {:.1} MPa",
+            check.stress_mpa,
+            limit
+        ),
+        None => trf!("{:.1} МПа", "{:.1} MPa", check.stress_mpa),
     }
 }
 
@@ -451,11 +580,12 @@ fn static_report(study: &Study) -> Value {
     let helical = study.helix.is_some();
     let report_material = |m: Material| {
         let p = m.resolved();
+        // Keep the published catalog's source strings in the document report.
         json!({
-            "grade_id": m.grade.map(|g| g.id), "condition": m.grade.map(|g| g.condition),
+            "grade_id": m.grade.map(|g| g.id), "condition": m.grade.map(|g| g.condition.0),
             "elastic_gpa": p.elastic_gpa, "poisson": p.poisson, "yield_mpa": p.yield_mpa,
             "applied_overrides": {"elastic_gpa":m.overrides.elastic_gpa,"poisson":m.overrides.poisson,"yield_mpa":m.overrides.yield_mpa},
-            "sources": {"elastic":m.grade.map(|g| g.elastic_source),"yield":m.grade.map(|g| g.yield_source)}
+            "sources": {"elastic":m.grade.map(|g| g.elastic_source.0),"yield":m.grade.map(|g| g.yield_source.0)}
         })
     };
     study.steel.map_or(Value::Null, |s| {
@@ -475,11 +605,17 @@ fn static_report(study: &Study) -> Value {
 fn dialog_strength_status(study: &Study) -> (&'static str, &'static str) {
     if study.helix.is_some() {
         return (
-            "Прочность не оценена",
+            tr("Прочность не оценена", "Strength not assessed"),
             if study.input.torque.is_some() {
-                "Доступны геометрия и номинальные силы. Метод прочности прямозубой пары здесь неприменим."
+                tr(
+                    "Доступны геометрия и номинальные силы. Метод прочности прямозубой пары здесь неприменим.",
+                    "Geometry and nominal forces are available. The spur-pair strength method does not apply here.",
+                )
             } else {
-                "Без момента доступны только размеры и перекрытие. Метод прочности прямозубой пары здесь неприменим."
+                tr(
+                    "Без момента доступны только размеры и перекрытие. Метод прочности прямозубой пары здесь неприменим.",
+                    "Without torque only dimensions and contact ratio are available. The spur-pair strength method does not apply here.",
+                )
             },
         );
     }
@@ -489,8 +625,11 @@ fn dialog_strength_status(study: &Study) -> (&'static str, &'static str) {
     }
     match study.strength.status {
         Status::MissingElasticData if study.material_mode == "catalog" => (
-            "Выберите материал",
-            "Выберите марку и состояние заготовок. Пока нет свойств обоих материалов, запас пары не рассчитан.",
+            tr("Выберите материал", "Select the material"),
+            tr(
+                "Выберите марку и состояние заготовок. Пока нет свойств обоих материалов, запас пары не рассчитан.",
+                "Select the grade and condition of both blanks. Until both materials' properties are known, the pair reserve is not computed.",
+            ),
         ),
         Status::MissingLimits
             if study
@@ -498,17 +637,26 @@ fn dialog_strength_status(study: &Study) -> (&'static str, &'static str) {
                 .is_some_and(|s| s.pair.iter().any(|m| m.resolved().yield_mpa.is_none())) =>
         {
             (
-                "Нужна текучесть",
-                "Укажите предел текучести обеих заготовок в режиме уточнения; без него запас пары не рассчитан.",
+                tr("Нужна текучесть", "Yield strength needed"),
+                tr(
+                    "Укажите предел текучести обеих заготовок в режиме уточнения; без него запас пары не рассчитан.",
+                    "Enter the yield strength of both blanks in refined mode; without it the pair reserve is not computed.",
+                ),
             )
         }
         Status::MissingLimits if !materials::static_contact_supported(study.load_case.poisson) => (
-            "Контакт: нет предела",
-            "Давление рассчитано. Автоматический критерий текучести контакта проверен только при ν=0,30 для обоих тел. Для другого ν можно задать обоснованные пределы вручную.",
+            tr("Контакт: нет предела", "Contact: no limit"),
+            tr(
+                "Давление рассчитано. Автоматический критерий текучести контакта проверен только при ν=0,30 для обоих тел. Для другого ν можно задать обоснованные пределы вручную.",
+                "Pressure computed. The automatic contact-yield criterion is checked only at ν=0.30 for both bodies. For other ν, substantiated limits can be entered manually.",
+            ),
         ),
         Status::MissingLimits => (
-            "Нужна текучесть",
-            "Укажите предел текучести обеих заготовок; без него запас пары не рассчитан.",
+            tr("Нужна текучесть", "Yield strength needed"),
+            tr(
+                "Укажите предел текучести обеих заготовок; без него запас пары не рассчитан.",
+                "Enter the yield strength of both blanks; without it the pair reserve is not computed.",
+            ),
         ),
         Status::LimitExceeded
             if study
@@ -517,17 +665,26 @@ fn dialog_strength_status(study: &Study) -> (&'static str, &'static str) {
                 .is_some_and(|e| e.actual_reserve < 1.0) =>
         {
             (
-                "Риск текучести",
-                "Момент выше расчётного начала текучести в эскизной статической модели. Проверьте, что ограничивает пару, и пересчитайте геометрию или материал.",
+                tr("Риск текучести", "Yield risk"),
+                tr(
+                    "Момент выше расчётного начала текучести в эскизной статической модели. Проверьте, что ограничивает пару, и пересчитайте геометрию или материал.",
+                    "Torque exceeds the computed onset of yielding in the sketch static model. Check what limits the pair and recompute geometry or material.",
+                ),
             )
         }
         Status::LimitExceeded => (
-            "Мало запаса",
-            "Не достигнут выбранный запас по моменту хотя бы для одной проверки. Это статическая оценка, не расчёт ресурса.",
+            tr("Мало запаса", "Low reserve"),
+            tr(
+                "Не достигнут выбранный запас по моменту хотя бы для одной проверки. Это статическая оценка, не расчёт ресурса.",
+                "The selected torque reserve is not reached for at least one check. This is a static estimate, not a life calculation.",
+            ),
         ),
         Status::WithinSuppliedLimits => (
-            "В пределах (эскиз)",
-            "Выбранный запас по моменту достигнут только в эскизной статической модели. Не допуск к работе и не расчёт ресурса.",
+            tr("В пределах (эскиз)", "Within limits (sketch)"),
+            tr(
+                "Выбранный запас по моменту достигнут только в эскизной статической модели. Не допуск к работе и не расчёт ресурса.",
+                "The selected torque reserve is reached only in the sketch static model. Not a release for service and not a life calculation.",
+            ),
         ),
         _ => (summary, hint),
     }
@@ -535,25 +692,28 @@ fn dialog_strength_status(study: &Study) -> (&'static str, &'static str) {
 
 fn material_hint(m: Material) -> String {
     let p = m.resolved();
-    let f = |x: Option<f64>| x.map_or_else(|| "не задано".into(), |x| x.to_string());
+    let f = |x: Option<f64>| {
+        x.map_or_else(|| tr("не задано", "not set").to_owned(), |x| x.to_string())
+    };
     let (name, condition, elastic, limit) = m.grade.map_or(
         (
-            "Марка не задана",
-            "без пресета",
-            "нет справочных данных",
-            "нет справочных данных",
+            tr("Марка не задана", "Grade not set"),
+            tr("без пресета", "no preset"),
+            tr("нет справочных данных", "no reference data"),
+            tr("нет справочных данных", "no reference data"),
         ),
-        |g| (g.name, g.condition, g.elastic_source, g.yield_source),
+        materials::Grade::display_text,
     );
     let source = |overridden: bool, baseline: &'static str| -> &'static str {
         if overridden {
-            "введено пользователем"
+            tr("введено пользователем", "user-entered")
         } else {
             baseline
         }
     };
-    format!(
+    trf!(
         "{name} · {condition}. E={} ГПа ({}); ν={} ({}); предел текучести={} МПа ({}). Справочные данные не заменяют паспорт заготовки.",
+        "{name} · {condition}. E={} GPa ({}); ν={} ({}); yield strength={} MPa ({}). Reference data do not replace the blank certificate.",
         f(p.elastic_gpa),
         source(m.overrides.elastic_gpa.is_some(), elastic),
         f(p.poisson),
@@ -565,12 +725,21 @@ fn material_hint(m: Material) -> String {
 
 fn parse(work: &str, params: &str) -> Result<Value, PluginError> {
     if work != "spur" {
-        return Err(field(invalid("entry", "Неизвестная команда GearLab.")));
+        return Err(field(invalid(
+            "entry",
+            tr("Неизвестная команда GearLab.", "Unknown GearLab command."),
+        )));
     }
     let value: Value =
         serde_json::from_str(params).map_err(|e| PluginError::Trap(e.to_string()))?;
     if !value.is_object() {
-        return Err(field(invalid("params", "Ожидается объект параметров.")));
+        return Err(field(invalid(
+            "params",
+            tr(
+                "Ожидается объект параметров.",
+                "A parameter object is expected.",
+            ),
+        )));
     }
     Ok(value)
 }
@@ -590,7 +759,11 @@ fn host(id: &str, payload: Value) -> Result<Value, PluginError> {
 fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String {
     let baseline = value["reference_module_mm"].as_f64().unwrap_or(2.0);
     if !(tooth_catalog::MIN_MODULE_MM..=tooth_catalog::MAX_MODULE_MM).contains(&baseline) {
-        return "Для сравнения укажите базовый модуль от 0,5 до 20 мм.".into();
+        return tr(
+            "Для сравнения укажите базовый модуль от 0,5 до 20 мм.",
+            "For comparison, enter a baseline module from 0.5 to 20 mm.",
+        )
+        .into();
     }
     let Ok((previous, _)) = solve_pair(
         Input {
@@ -599,20 +772,28 @@ fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String 
         },
         kind,
     ) else {
-        return "Базовый модуль несовместим с выбранными ограничениями. Смените базу сравнения."
-            .into();
+        return tr(
+            "Базовый модуль несовместим с выбранными ограничениями. Смените базу сравнения.",
+            "The baseline module is incompatible with the selected constraints. Change the comparison baseline.",
+        )
+        .into();
     };
     if (baseline - input.module).abs() < 1e-9 {
-        return "Текущий модуль равен базовому. Измените модуль или базу, чтобы увидеть разницу."
-            .into();
+        return tr(
+            "Текущий модуль равен базовому. Измените модуль или базу, чтобы увидеть разницу.",
+            "The current module equals the baseline. Change the module or the baseline to see the difference.",
+        )
+        .into();
     }
     match input.layout {
-        Layout::Teeth(_, _) => format!(
+        Layout::Teeth(_, _) => trf!(
             "Числа зубьев фиксированы. Межосевое {:.3} → {:.3} мм; торцовое перекрытие {:.3} → {:.3}. Меньший диаметр при том же моменте означает большую силу на зубьях.",
+            "Tooth counts are fixed. Center distance {:.3} → {:.3} mm; transverse contact ratio {:.3} → {:.3}. A smaller diameter at the same torque means more force on the teeth.",
             previous.center, current.center, previous.contact_ratio, current.contact_ratio
         ),
-        Layout::FixedCenter { .. } => format!(
+        Layout::FixedCenter { .. } => trf!(
             "Межосевое фиксировано. Зубья {}/{} → {}/{}; торцовое перекрытие {:.3} → {:.3}. Меньший модуль даёт более мелкий зуб. Большее перекрытие не доказывает, что пара выдержит больший момент: изгиб зуба и контакт проверяются отдельно.",
+            "Center distance is fixed. Teeth {}/{} → {}/{}; transverse contact ratio {:.3} → {:.3}. A smaller module gives a finer tooth. Higher contact ratio does not prove the pair carries more torque: tooth bending and contact are checked separately.",
             previous.pinion.z,
             previous.wheel.z,
             current.pinion.z,
@@ -625,23 +806,40 @@ fn compare(value: &Value, input: Input, kind: Kind, current: &Solved) -> String 
 
 impl dialog_provider::Guest for Configurator {
     fn update_fields(work: String, params: String) -> Result<String, PluginError> {
-        if workflow::target(&work).is_some() {
-            return workflow::launcher_fields(&params);
+        i18n::update_fields(&work, &params, Self::update_family_fields)
+    }
+}
+
+impl Configurator {
+    fn update_family_fields(work: &str, params: &str) -> Result<String, PluginError> {
+        if workflow::target(work).is_some() {
+            return workflow::launcher_fields(params);
         }
         if work == "axis-tools" {
             return panel::axis_fields();
         }
-        if epicyclic_cad::handles(&work) {
-            return workflow::hide_context(&work, epicyclic_cad::fields(&work, &params)?);
+        if epicyclic_cad::handles(work) {
+            return workflow::hide_context(work, epicyclic_cad::fields(work, params)?);
         }
-        if rack::handles(&work) {
-            return workflow::hide_context(&work, rack::fields(&work, &params)?);
+        if rack::handles(work) {
+            return workflow::hide_context(work, rack::fields(work, params)?);
         }
-        if reference::handles(&work) {
-            return workflow::hide_context(&work, reference::fields(&work, &params)?);
+        if reference::handles(work) {
+            return workflow::hide_context(work, reference::fields(work, params)?);
         }
-        let value = parse(&work, &params)?;
-        let mut patch = match calculate(&value) {
+        let value = parse(work, params)?;
+        let shaft_center = workflow::attached(&value)
+            .then(|| attachment::resolve_datums(&value, 2).and_then(|datums| datums.shaft_center()));
+        let result = match &shaft_center {
+            Some(Ok(mm)) => calculate(&value, Some(*mm)).map_err(|e| e.message),
+            Some(Err(error)) => Err(match error {
+                PluginError::InvalidInput(failure) => failure.reason.clone(),
+                _ => format!("{error:?}"),
+            }),
+            None => calculate(&value, None).map_err(|e| e.message),
+        };
+        let by_shafts = value["layout"] == "shafts";
+        let mut patch = match result {
             Ok(study) => {
                 let Study {
                     input,
@@ -650,29 +848,46 @@ impl dialog_provider::Guest for Configurator {
                     ..
                 } = &study;
                 let force = design.forces.as_ref().map_or_else(
-                    || "Момент не задан. Силы и прочность не оценены.".to_owned(),
-                    |f| format!("Ft={:.1} Н; Fr={:.1} Н; Ft/суммарная активная ширина={:.2} Н/мм. Это номинальные нагрузки, не распределение по фланкам.",
+                    || {
+                        tr(
+                            "Момент не задан. Силы и прочность не оценены.",
+                            "Torque not set. Forces and strength not assessed.",
+                        )
+                        .to_owned()
+                    },
+                    |f| trf!("Ft={:.1} Н; Fr={:.1} Н; Ft/суммарная активная ширина={:.2} Н/мм. Это номинальные нагрузки, не распределение по фланкам.",
+                        "Ft={:.1} N; Fr={:.1} N; Ft/total active width={:.2} N/mm. These are nominal loads, not the distribution along the flanks.",
                         f.tangential, f.radial, f.line_load),
                 );
                 let normal = if design.forces.is_none() {
                     (
                         "—".into(),
-                        "Задайте момент, чтобы оценить силу по нормали к зубу.",
+                        tr(
+                            "Задайте момент, чтобы оценить силу по нормали к зубу.",
+                            "Set the torque to estimate the normal force on the tooth.",
+                        ),
                     )
                 } else if let Some(force) = nominal_normal_force(design, study.helix.as_ref()) {
                     (
-                        format!("{force:.1} Н"),
-                        "Номинальная сила по нормали к рабочей поверхности зуба, без учёта трения. Это не сила на отдельную пару зубьев.",
+                        trf!("{force:.1} Н", "{force:.1} N"),
+                        tr(
+                            "Номинальная сила по нормали к рабочей поверхности зуба, без учёта трения. Это не сила на отдельную пару зубьев.",
+                            "Nominal force normal to the working tooth surface, ignoring friction. It is not the force on a single tooth pair.",
+                        ),
                     )
                 } else {
                     (
-                        "Не оценено".into(),
-                        "Для силы на каждом венце нужно знать, как между ними распределяется нагрузка.",
+                        tr("Не оценено", "Not assessed").into(),
+                        tr(
+                            "Для силы на каждом венце нужно знать, как между ними распределяется нагрузка.",
+                            "The force on each rim requires knowing how the load splits between them.",
+                        ),
                     )
                 };
                 let one_pair = design.contact_ratio.floor();
-                let overlap = format!(
+                let overlap = trf!(
                     "В идеальной геометрии {:.0} или {:.0} пары зубьев; большее число пар — {:.1} % цикла. Изменение числа пар не равно изменению запаса прочности.",
+                    "In ideal geometry {:.0} or {:.0} tooth pairs; the higher pair count lasts {:.1} % of the cycle. A change in pair count does not equal a change in strength reserve.",
                     one_pair,
                     design.contact_ratio.ceil(),
                     100.0 * design.contact_ratio.fract()
@@ -681,68 +896,81 @@ impl dialog_provider::Guest for Configurator {
                     || (format!("{:.3}", design.contact_ratio), overlap),
                     |h| (
                         format!("εα {:.3} · εβ {:.3}", design.contact_ratio, h.overlap),
-                        format!("Геометрическое перекрытие: торцовое + осевое = {:.3}. Для шеврона — на одну половину, не сумма двух.", h.total_per_mesh),
+                        trf!("Геометрическое перекрытие: торцовое + осевое = {:.3}. Для шеврона — на одну половину, не сумма двух.",
+                            "Geometric contact ratio: transverse + axial = {:.3}. For herringbone — per half, not the sum of two.",
+                            h.total_per_mesh),
                     ),
                 );
                 let axial = study.helix.as_ref().map_or(("—".to_owned(), String::new()), |h| {
                     if input.torque.is_none() {
-                        ("—".into(), "Задайте момент, чтобы оценить осевую силу.".into())
+                        ("—".into(), tr("Задайте момент, чтобы оценить осевую силу.", "Set the torque to estimate the axial force.").into())
                     } else if let Some(force) = h.axial_force_abs_n {
-                        (format!("{force:.1} Н"), "Модуль осевой силы Ft·tanβ. Направление зависит от руки зубьев и вращения; силы на сопряжённых колёсах противоположны.".into())
+                        (trf!("{force:.1} Н", "{force:.1} N"), tr("Модуль осевой силы Ft·tanβ. Направление зависит от руки зубьев и вращения; силы на сопряжённых колёсах противоположны.", "Axial force magnitude Ft·tanβ. Direction depends on the tooth hand and rotation; forces on the mating gears are opposite.").into())
                     } else {
-                        ("Не оценено".into(), "Венцы создают встречные осевые силы. Компенсация возможна при равной нагрузке, но её распределение не рассчитано.".into())
+                        (tr("Не оценено", "Not assessed").into(), tr("Венцы создают встречные осевые силы. Компенсация возможна при равной нагрузке, но её распределение не рассчитано.", "The rims produce opposing axial forces. Balancing is possible under equal load, but its distribution is not computed.").into())
                     }
                 });
                 let (summary, hint) = dialog_strength_status(&study);
                 let material_hints = study.steel.map(|s| s.pair.map(material_hint));
-                let geometry_hint = format!(
+                let geometry_hint = trf!(
                     "Межосевое a = {:.3} мм. Предпросмотр показывает те же зубья, что и построение, без сопряжений и записи в документ.",
+                    "Center distance a = {:.3} mm. The preview shows the same teeth as the build, without joints and without writing to the document.",
                     design.center
                 );
-                let geometry_result = json!({
-                    "value": format!("{}/{} · i={:.3}", design.pinion.z, design.wheel.z, design.ratio),
-                    "hint": geometry_hint
-                });
+                let geometry_result = if by_shafts {
+                    let summary = trf!(
+                        "{:.3} мм | m={} мм | {}/{} | i={:.5}",
+                        "{:.3} mm | m={} mm | {}/{} | i={:.5}",
+                        design.center, input.module, design.pinion.z, design.wheel.z, design.ratio
+                    );
+                    // The native form renders the hint in place of its disabled text input.
+                    json!({"value": summary, "hint": summary})
+                } else {
+                    json!({
+                        "value": format!("{}/{} · i={:.3}", design.pinion.z, design.wheel.z, design.ratio),
+                        "hint": geometry_hint
+                    })
+                };
                 let width_coefficient = input.width / design.center;
                 json!({
                     "geometry_result": geometry_result,
-                    "center_result": {"value": format!("{:.3} мм", design.center)},
-                    "pitch_diameters_result": {"value": format!("{:.3} / {:.3} мм", 2.0 * design.pinion.pitch, 2.0 * design.wheel.pitch)},
-                    "transverse_result": {"value": study.helix.as_ref().map_or_else(|| "—".into(), |h| format!("{:.3} мм / {:.3}°", h.module_t, design.alpha.to_degrees()))},
+                    "center_result": {"value": trf!("{:.3} мм", "{:.3} mm", design.center)},
+                    "pitch_diameters_result": {"value": trf!("{:.3} / {:.3} мм", "{:.3} / {:.3} mm", 2.0 * design.pinion.pitch, 2.0 * design.wheel.pitch)},
+                    "transverse_result": {"value": study.helix.as_ref().map_or_else(|| "—".into(), |h| trf!("{:.3} мм / {:.3}°", "{:.3} mm / {:.3}°", h.module_t, design.alpha.to_degrees()))},
                     "contact_result": {"value": contact_value, "hint": contact_hint},
-                    "total_contact_result": {"value": study.helix.as_ref().map_or_else(|| "—".into(), |h| format!("{:.3}", h.total_per_mesh)), "hint": if matches!(study.kind, Kind::DoubleHelical { .. }) { "Сумма торцового и осевого перекрытия на одном венце. Перекрытия двух венцов не складываются." } else { "Сумма торцового и осевого перекрытия одной пары колёс. Большее перекрытие само по себе не подтверждает прочность." }},
+                    "total_contact_result": {"value": study.helix.as_ref().map_or_else(|| "—".into(), |h| format!("{:.3}", h.total_per_mesh)), "hint": if matches!(study.kind, Kind::DoubleHelical { .. }) { tr("Сумма торцового и осевого перекрытия на одном венце. Перекрытия двух венцов не складываются.", "Sum of transverse and axial contact ratio on one rim. The ratios of the two rims do not add.") } else { tr("Сумма торцового и осевого перекрытия одной пары колёс. Большее перекрытие само по себе не подтверждает прочность.", "Sum of transverse and axial contact ratio of one gear pair. A higher ratio by itself does not confirm strength.") }},
                     "reference_module_mm": {"hint": compare(&value, *input, study.kind, design)},
-                    "load_result": {"value": design.forces.as_ref().map_or_else(|| "Момент не задан".into(),
-                        |f| format!("Ft={:.1} Н", f.tangential)), "hint": force},
+                    "load_result": {"value": design.forces.as_ref().map_or_else(|| tr("Момент не задан", "Torque not set").into(),
+                        |f| trf!("Ft={:.1} Н", "Ft={:.1} N", f.tangential)), "hint": force},
                     "axial_result": {"value": axial.0, "hint": axial.1},
-                    "radial_result": {"value": design.forces.as_ref().map_or_else(|| "—".into(), |f| format!("{:.1} Н", f.radial))},
+                    "radial_result": {"value": design.forces.as_ref().map_or_else(|| "—".into(), |f| trf!("{:.1} Н", "{:.1} N", f.radial))},
                     "normal_result": {"value": normal.0, "hint": normal.1},
-                    "width_mm": {"hint": format!("b/m = {:.2}; b/a = {width_coefficient:.3}. Для типовых редукторов см. ряд ГОСТ 2185-66, п. 4.", input.width / input.module)},
+                    "width_mm": {"hint": trf!("b/m = {:.2}; b/a = {width_coefficient:.3}. Для типовых редукторов см. ряд ГОСТ 2185-66, п. 4.", "b/m = {:.2}; b/a = {width_coefficient:.3}. For typical gearboxes see the GOST 2185-66 series, cl. 4.", input.width / input.module)},
                     "strength_status": {"value": summary, "hint": hint},
-                    "material_pinion": {"hint": material_hints.as_ref().map_or("Выберите марку и состояние заготовки.", |h| h[0].as_str())},
-                    "material_wheel": {"hint": material_hints.as_ref().map_or("По умолчанию материал как у шестерни.", |h| h[1].as_str())},
+                    "material_pinion": {"hint": material_hints.as_ref().map_or(tr("Выберите марку и состояние заготовки.", "Select the blank grade and condition."), |h| h[0].as_str())},
+                    "material_wheel": {"hint": material_hints.as_ref().map_or(tr("По умолчанию материал как у шестерни.", "By default the material matches the pinion."), |h| h[1].as_str())},
                     "pinion_bending_result": {"value": format_stress(strength.checks[0].as_ref())},
                     "wheel_bending_result": {"value": format_stress(strength.checks[1].as_ref())},
                     "contact_pressure_result": {"value": format_stress(strength.checks[2].as_ref())},
-                    "strength_torque_result": {"value":strength.governing.and_then(|i| Some(format!("{:.1} Н·м · {}", strength.checks[i].as_ref()?.torque_at_limit_nm?, CHECK_LABELS[i]))).unwrap_or_else(|| "—".into())},
+                    "strength_torque_result": {"value":strength.governing.and_then(|i| Some(trf!("{:.1} Н·м · {}", "{:.1} N·m · {}", strength.checks[i].as_ref()?.torque_at_limit_nm?, tr(CHECK_LABELS[i].0, CHECK_LABELS[i].1)))).unwrap_or_else(|| "—".into())},
                     "reserve_result": {"value":study.static_estimate.as_ref().zip(study.steel).map_or_else(|| "—".into(), |(e,s)| format!("{:.2}× / {:.2}×",e.actual_reserve,s.target_reserve))}
                 })
             }
             Err(e) => json!({
-                "geometry_result": {"value": "Несовместимо", "hint": e.message},
+                "geometry_result": {"value": tr("Несовместимо", "Incompatible"), "hint": e},
                 "center_result": {"value": "—"},
                 "pitch_diameters_result": {"value": "—"},
                 "transverse_result": {"value": "—"},
                 "contact_result": {"value": "—"},
                 "total_contact_result": {"value": "—"},
-                "reference_module_mm": {"hint": "Сравнение недоступно, пока текущая геометрия не сходится."},
-                "load_result": {"value": "—", "hint": "Сначала исправьте геометрию или входные данные."},
+                "reference_module_mm": {"hint": tr("Сравнение недоступно, пока текущая геометрия не сходится.", "Comparison unavailable until the current geometry converges.")},
+                "load_result": {"value": "—", "hint": tr("Сначала исправьте геометрию или входные данные.", "Fix the geometry or input data first.")},
                 "axial_result": {"value": "—"},
                 "radial_result": {"value": "—"},
                 "normal_result": {"value": "—"},
-                "strength_status": {"value": "Проверьте ввод", "hint": "Исправьте входные данные, чтобы пересчитать прочность."},
-                "material_pinion": {"hint": "Исправьте входные данные, чтобы пересчитать свойства."},
-                "material_wheel": {"hint": "Исправьте входные данные, чтобы пересчитать свойства."},
+                "strength_status": {"value": tr("Проверьте ввод", "Check the input"), "hint": tr("Исправьте входные данные, чтобы пересчитать прочность.", "Fix the input data to recompute strength.")},
+                "material_pinion": {"hint": tr("Исправьте входные данные, чтобы пересчитать свойства.", "Fix the input data to recompute properties.")},
+                "material_wheel": {"hint": tr("Исправьте входные данные, чтобы пересчитать свойства.", "Fix the input data to recompute properties.")},
                 "pinion_bending_result": {"value": "—"},
                 "wheel_bending_result": {"value": "—"},
                 "contact_pressure_result": {"value": "—"},
@@ -750,6 +978,14 @@ impl dialog_provider::Guest for Configurator {
                 "reserve_result": {"value": "—"}
             }),
         };
+        if let Some(center) = &shaft_center {
+            patch["attachment_picks"]["hint"] = json!(attachment::cylindrical_feedback(&value, center));
+        }
+        if by_shafts {
+            for row in tooth_catalog::MODULE_ROWS {
+                patch[row.field]["visible"] = json!(false);
+            }
+        }
         let legacy_manual_present = [
             "pinion_e_gpa",
             "wheel_e_gpa",
@@ -767,9 +1003,9 @@ impl dialog_provider::Guest for Configurator {
         patch["axis_binding"] = json!({"visible":false});
         if value.get("axis_binding").is_some_and(|raw| raw != "") {
             patch["layout"] = json!({"enabled":false});
-            patch["center_mm"] = json!({"enabled":false,"hint":"Расстояние измерено между выбранными осями; первая опора — шестерня, вторая — колесо."});
+            patch["center_mm"] = json!({"enabled":false,"hint":tr("Расстояние измерено между выбранными осями; первая опора — шестерня, вторая — колесо.","Distance measured between the selected axes; the first support is the pinion, the second the wheel.")});
         }
-        workflow::hide_context(&work, patch.to_string())
+        workflow::hide_context(work, patch.to_string())
     }
 }
 
@@ -858,7 +1094,11 @@ fn model_helix(
         role, &outline(gear, alpha, 0.0, phase), None, sections, relief, |label| {
             let done = progress.done * count + completed;
             let total = progress.total * count;
-            let part = if role == "Pinion" { "шестерня" } else { "колесо" };
+            let part = if role == "Pinion" {
+                tr("шестерня", "pinion")
+            } else {
+                tr("колесо", "wheel")
+            };
             crate::craft::plugin::control::progress(
                 f32::from(done) / f32::from(total),
                 &format!("{}% · {part}: {label}", 100 * done / total),
@@ -899,13 +1139,19 @@ fn validate_axis_target() -> Result<(), PluginError> {
     if tree["active"].as_u64() != Some(0) {
         return Err(field(invalid(
             "document",
-            "Перед привязкой активируйте корень модели: передача добавляется в существующий документ без изменения других компонентов.",
+            tr(
+                "Перед привязкой активируйте корень модели: передача добавляется в существующий документ без изменения других компонентов.",
+                "Activate the model root before attaching: the pair is added to the existing document without changing other components.",
+            ),
         )));
     }
     if !tree["pending_moves"].as_array().is_some_and(Vec::is_empty) {
         return Err(field(invalid(
             "document",
-            "В документе есть незафиксированные перемещения компонентов. Завершите или отмените их перед привязкой.",
+            tr(
+                "В документе есть незафиксированные перемещения компонентов. Завершите или отмените их перед привязкой.",
+                "The document has uncommitted component moves. Finish or cancel them before attaching.",
+            ),
         )));
     }
     let collides =
@@ -922,14 +1168,20 @@ fn validate_axis_target() -> Result<(), PluginError> {
     }) {
         return Err(field(invalid(
             "document",
-            "В документе уже есть компонент или тело Pinion/Wheel. GearLab не заменяет существующую геометрию.",
+            tr(
+                "В документе уже есть компонент или тело Pinion/Wheel. GearLab не заменяет существующую геометрию.",
+                "The document already has a Pinion/Wheel component or body. GearLab does not replace existing geometry.",
+            ),
         )));
     }
     let stored = host("storage.get", json!({}))?;
     if !stored["document"].is_null() {
         return Err(field(invalid(
             "document",
-            "В документе уже сохранена пара GearLab. Используйте новый документ: вторая пара не заменяет сохранённую.",
+            tr(
+                "В документе уже сохранена пара GearLab. Используйте новый документ: вторая пара не заменяет сохранённую.",
+                "A GearLab pair is already saved in the document. Use a new document: a second pair does not replace the saved one.",
+            ),
         )));
     }
     Ok(())
@@ -950,7 +1202,10 @@ fn require_blank_document() -> Result<(), PluginError> {
     if !blank_document(&doc) {
         return Err(field(invalid(
             "document",
-            "Для черновика пары откройте новый пустой документ.",
+            tr(
+                "Для черновика пары откройте новый пустой документ.",
+                "Open a new empty document for the pair draft.",
+            ),
         )));
     }
     Ok(())
@@ -1077,7 +1332,7 @@ fn model_components(
         json!({"name":"Pinion","parent":0,"activate":true,"grounded":false}),
     )?;
     model_member("Pinion", study, 0, progress)?;
-    progress.complete("колесо");
+    progress.complete(tr("колесо", "wheel"));
     let wheel = host(
         "component.create",
         json!({"name":"Wheel","parent":0,"activate":true,"grounded":false}),
@@ -1089,7 +1344,7 @@ fn model_components(
         .as_u64()
         .ok_or_else(|| PluginError::Trap("Wheel component has no occurrence".into()))?;
     model_member("Wheel", study, 1, progress)?;
-    progress.complete("компоновка");
+    progress.complete(tr("компоновка", "layout"));
     host("component.activate", json!({"component":0}))?;
     if let Some(matrices) = placement {
         move_placed_occurrence(pinion_occurrence, matrices[0])?;
@@ -1102,9 +1357,9 @@ fn model_components(
         )?;
     }
     progress.complete(if skip_joints {
-        "проверка"
+        tr("проверка", "check")
     } else {
-        "связи"
+        tr("связи", "joints")
     });
     if skip_joints {
         return Ok(());
@@ -1193,29 +1448,41 @@ fn report(v: &Value, study: &Study) -> Value {
 
 impl entry::Guest for Configurator {
     fn execute(work: String, params: String) -> Result<String, PluginError> {
+        i18n::execute(&work, &params, Self::run_family)
+    }
+}
+
+impl Configurator {
+    fn run_family(work: &str, params: &str) -> Result<String, PluginError> {
         if work == "open-player" { return playback::open(); }
         if work == "capture-datums" {
-            return Ok(json!({"build_mode":"attached","attachment_binding":attachment::capture()?,
-                "attachment_revision":design_token()?.to_string()}).to_string());
+            return Ok(attachment::capture_context()?.to_string());
         }
-        if let Some(target) = workflow::target(&work) {
-            return workflow::open(target, &params);
+        if let Some(target) = workflow::target(work) {
+            return workflow::open(target, params);
         }
-        if rack::handles(&work) {
-            return rack::run(&work, &params);
+        if rack::handles(work) {
+            return rack::run(work, params);
         }
-        if epicyclic_cad::handles(&work) {
-            return epicyclic_cad::run(&work, &params);
+        if epicyclic_cad::handles(work) {
+            return epicyclic_cad::run(work, params);
         }
-        if reference::handles(&work) {
-            return reference::run(&work, &params);
+        if reference::handles(work) {
+            return reference::run(work, params);
         }
         if work != "spur" {
-            return panel::run(&work, &params);
+            if serde_json::from_str::<Value>(params).is_ok_and(|v| manufacture::enabled(&v)) {
+                return Err(manufacture::unsupported());
+            }
+            return panel::run(work, params);
         }
-        let v = parse(&work, &params)?;
+        let v = parse(work, params)?;
         workflow::validate(&v)?;
-        let study = calculate(&v).map_err(field)?;
+        let datums = workflow::attached(&v)
+            .then(|| attachment::resolve_datums(&v, 2))
+            .transpose()?;
+        let shaft_center = datums.as_ref().map(attachment::ResolvedDatums::shaft_center).transpose()?;
+        let study = calculate(&v, shaft_center).map_err(field)?;
         let design = &study.design;
         let preview = preview::active()?;
         let phase = PI - PI / f64::from(design.wheel.z);
@@ -1228,12 +1495,17 @@ impl entry::Guest for Configurator {
             None
         };
         let z = [0., 0., 1.];
-        let att = if workflow::attached(&v) {
-            Some(attachment::prepare(&v, &[
-                attachment::Shaft { point: [0.; 3], axis: z },
-                attachment::Shaft { point: [design.center, 0., 0.], axis: z },
-            ])?)
+        let shafts = [
+            attachment::Shaft { point: [0.; 3], axis: z },
+            attachment::Shaft { point: [design.center, 0., 0.], axis: z },
+        ];
+        let att = if let Some(datums) = datums {
+            Some(datums.bind_seated(&v, &shafts, &[Some([0., study.input.width]); 2])?)
         } else { None };
+        let manufacturing = att.as_ref()
+            .map(|att| manufacture::target(&v, att, &[Some("Pinion"), Some("Wheel")]))
+            .transpose()?
+            .flatten();
         let placement = att.as_ref().map(|frame| {
             let (s, c) = phase.sin_cos();
             [frame.pose(attachment::IDENTITY), frame.pose([
@@ -1245,8 +1517,17 @@ impl entry::Guest for Configurator {
         if workflow::parts(&v) || att.is_some() {
             data["build_mode"] = v["build_mode"].clone();
         }
-        let mut progress = Progress::new(4, "шестерня");
-        model_components(&study, phase, placement, preview || workflow::parts(&v), att.as_ref(), &mut progress)?;
+        if preview && let Some(target) = manufacturing.as_ref() {
+            return Ok(manufacture::preview_report(target, data));
+        }
+        let mut progress = Progress::new(4, tr("шестерня", "pinion"));
+        model_components(
+            &study, phase, placement, preview || workflow::parts(&v) || manufacturing.is_some(),
+            att.as_ref(), &mut progress,
+        )?;
+        if let Some(target) = manufacturing.as_ref() {
+            return manufacture::finish(target, data, &mut progress, preview);
+        }
         if preview {
             return preview::finish(data, &mut progress);
         }
@@ -1265,7 +1546,7 @@ impl entry::Guest for Configurator {
         }
         host("view.fit", json!({}))?;
         host("storage.set", json!({"document":data}))?;
-        progress.complete("готово");
+        progress.complete(tr("готово", "done"));
         data["preview"] = json!(false);
         Ok(data.to_string())
     }
@@ -1274,6 +1555,182 @@ impl entry::Guest for Configurator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
+    use crate::spur::with_lang;
+
+    fn calculate(value: &Value) -> Result<Study, Invalid> {
+        super::calculate(value, None)
+    }
+
+    #[test]
+    fn shaft_layout_uses_current_distance_and_preserves_manual_module() {
+        let mut params = json!({
+            "build_mode":"attached", "layout":"shafts", "center_mm":72,
+            "target_ratio":1.94, "standard_module":"2", "with_load":true, "torque_nm":3
+        });
+        let study = super::calculate(&params, Some(50.)).unwrap();
+        assert_eq!(study.input.torque, Some(3.));
+        assert_eq!(study.design.center, 50.);
+        assert_eq!(study.input.module, 1.);
+        assert_eq!((study.design.pinion.z, study.design.wheel.z), (34, 66));
+
+        params["layout"] = json!("center");
+        let wrong_distance = super::calculate(&params, Some(50.)).err().unwrap();
+        assert_eq!(wrong_distance.field, "center_mm");
+        params["center_mm"] = json!(50);
+        let manual_failure = with_lang(Lang::En, || {
+            super::calculate(&params, Some(50.)).err().unwrap()
+        });
+        assert!(manual_failure.message.contains("17/33"));
+        assert!(manual_failure.message.contains("undercut"));
+        assert!(manual_failure.message.contains("By selected shafts (auto module)"));
+
+        params["layout"] = json!("shafts");
+        params["series"] = json!("custom");
+        params["custom_module_mm"] = json!(2);
+        assert!(super::calculate(&params, Some(50.)).is_err());
+        params["custom_module_mm"] = json!(1);
+        assert_eq!(super::calculate(&params, Some(50.)).unwrap().input.module, 1.);
+    }
+
+    fn calculation_fields(entry: &str, params: &str, lang: Lang) -> Value {
+        with_lang(lang, || {
+            let raw = match entry {
+                "spur" => <Configurator as dialog_provider::Guest>::update_fields(
+                    entry.into(),
+                    params.into(),
+                ),
+                "bevel-family" | "worm-family" => reference::fields(entry, params),
+                "rack-pinion" => rack::fields(entry, params),
+                "planetary-draft" | "cycloidal-draft" => {
+                    epicyclic_cad::fields_with_inspection(entry, params, || {
+                        Ok(
+                            json!({"dirty":false,"bodies":[],"timeline":[],"sketches":[],"params":[]}),
+                        )
+                    })
+                }
+                _ => panic!("unexpected family {entry}"),
+            };
+            serde_json::from_str(&raw.unwrap()).unwrap()
+        })
+    }
+
+    #[test]
+    fn english_calculation_forms_show_results_and_specific_failures_in_every_family() {
+        let cases = [
+            (
+                "spur",
+                "center_result",
+                "{}",
+                ["72.000 мм", "72.000 mm"],
+                "geometry_result",
+                r#"{"transmission_type":"helical","layout":"center","center_mm":72}"#,
+                "Incompatible",
+                "72.36408853 mm",
+            ),
+            (
+                "bevel-family",
+                "reference_result",
+                "{}",
+                ["R=67.082 мм", "R=67.082 mm"],
+                "reference_result",
+                r#"{"face_width_mm":40}"#,
+                "Check the input",
+                "R = 67.082 mm",
+            ),
+            (
+                "worm-family",
+                "reference_result",
+                "{}",
+                ["a=67.000 мм", "a=67.000 mm"],
+                "reference_result",
+                r#"{"worm_length_mm":5}"#,
+                "3D unavailable",
+                "Increase the length or reduce the rim width",
+            ),
+            (
+                "rack-pinion",
+                "stroke_result",
+                "{}",
+                ["-59.61 … 59.61 мм", "-59.61 … 59.61 mm"],
+                "rack_result",
+                r#"{"pinion_teeth":12}"#,
+                "Check the input",
+                "at least 18 teeth",
+            ),
+            (
+                "planetary-draft",
+                "reference_result",
+                "{}",
+                ["i=4.000 · zк=72", "i=4.000 · zr=72"],
+                "reference_result",
+                r#"{"planet_count":5}"#,
+                "Check the input",
+                "choose a planet count",
+            ),
+            (
+                "cycloidal-draft",
+                "reference_result",
+                r#"{"stator_style":"housing"}"#,
+                ["i=11 · 11 выступов", "i=11 · 11 lobes"],
+                "reference_result",
+                r#"{"eccentricity_mm":4}"#,
+                "Check the input",
+                "so N·e < R",
+            ),
+        ];
+        for (entry, field, good, [expected_ru, expected_en], invalid_field, bad, status, reason) in
+            cases
+        {
+            let ru = calculation_fields(entry, good, Lang::Ru);
+            assert_eq!(ru[field]["value"], expected_ru, "{entry}");
+            let en = calculation_fields(entry, good, Lang::En);
+            assert_eq!(en[field]["value"], expected_en, "{entry}");
+            let error = calculation_fields(entry, bad, Lang::En);
+            assert_eq!(error[invalid_field]["value"], status, "{entry}");
+            assert!(
+                error[invalid_field]["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason),
+                "{entry}: {error}"
+            );
+
+            for mut patch in [en, error] {
+                patch.as_object_mut().unwrap().remove("attachment_picks");
+                assert!(
+                    !patch
+                        .to_string()
+                        .chars()
+                        .any(|c| ('\u{0400}'..='\u{052f}').contains(&c)),
+                    "{entry}: {patch}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn english_material_hint_keeps_strength_values_and_saved_report() {
+        let params = json!({"with_load":true,"torque_nm":30,"material_pinion":"steel45_n"});
+        let raw = params.to_string();
+        let ru = calculation_fields("spur", &raw, Lang::Ru);
+        let en = calculation_fields("spur", &raw, Lang::En);
+        assert_eq!(en["reserve_result"], ru["reserve_result"]);
+        assert_eq!(en["strength_status"]["value"], "Yield risk");
+        let hint = en["material_pinion"]["hint"].as_str().unwrap();
+        assert!(
+            hint.starts_with("Steel 45 · normalized specimen. E=206 GPa"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("yield strength=355 MPa (GOST 1050-2013"),
+            "{hint}"
+        );
+        assert_eq!(
+            with_lang(Lang::Ru, || report(&params, &calculate(&params).unwrap())),
+            with_lang(Lang::En, || report(&params, &calculate(&params).unwrap())),
+        );
+    }
 
     #[test]
     fn dialog_material_screen_updates_readonly_fields() {

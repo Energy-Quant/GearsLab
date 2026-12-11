@@ -1,6 +1,10 @@
 //! Ideal normal-system external gear meshes on parallel shafts.
 
-use crate::spur::{Input, Invalid, Solved, invalid, pick_teeth_on, solve, solve_transverse};
+use crate::spur::{
+    Input, Invalid, Layout, MAX_TEETH, MIN_TEETH, Solved, center_tooth_sum, invalid, pick_teeth_on,
+    ratio_candidates, ratio_error_pct, solve, solve_transverse, tr, trf, within_ratio_tolerance,
+};
+use crate::tooth_catalog::{MAX_MODULE_MM, MIN_MODULE_MM};
 use std::f64::consts::PI;
 
 #[path = "herringbone.rs"]
@@ -66,20 +70,29 @@ pub fn solve_pair(input: Input, kind: Kind) -> Result<(Solved, Option<Helix>), I
         if gap == 0.0 && input.width < 2.0 {
             return Err(invalid(
                 "width_mm",
-                "Для цельного шеврона нужно не менее 1 мм на каждую половину.",
+                tr(
+                    "Для цельного шеврона нужно не менее 1 мм на каждую половину.",
+                    "A solid herringbone needs at least 1 mm per half.",
+                ),
             ));
         }
         if gap != 0.0 && (gap < 0.5 || gap + 2.0 > input.width) {
             return Err(invalid(
                 "center_gap_mm",
-                "Оставьте канавку от 0,5 мм и не менее 1 мм на каждую половину венца.",
+                tr(
+                    "Оставьте канавку от 0,5 мм и не менее 1 мм на каждую половину венца.",
+                    "Leave a gap of at least 0.5 mm and at least 1 mm per rim half.",
+                ),
             ));
         }
     }
     if input.backlash > 0.2 * input.module {
         return Err(invalid(
             "backlash_mm",
-            "Для эскиза торцовый боковой зазор ограничен 0,2 нормального модуля.",
+            tr(
+                "Для эскиза торцовый боковой зазор ограничен 0,2 нормального модуля.",
+                "In the sketch, transverse backlash is limited to 0.2 of the normal module.",
+            ),
         ));
     }
     let beta = beta_deg.to_radians();
@@ -135,10 +148,207 @@ pub fn solve_pair(input: Input, kind: Kind) -> Result<(Solved, Option<Helix>), I
     Ok((design, Some(helix)))
 }
 
+/// Fit only the supplied catalog row (currently at most 18 entries), or one custom module.
+pub(crate) fn fit_module(
+    input: Input,
+    kind: Kind,
+    modules: &[f64],
+) -> Result<(Input, Solved, Option<Helix>), Invalid> {
+    let Layout::FixedCenter {
+        mm,
+        ratio,
+        error_pct,
+    } = input.layout
+    else {
+        return Err(invalid(
+            "layout",
+            tr(
+                "Задайте межосевое расстояние.",
+                "Set a fixed centre distance.",
+            ),
+        ));
+    };
+    if !(1.0..=crate::MAX_FACE_WIDTH_MM).contains(&input.width) {
+        let max = crate::MAX_FACE_WIDTH_MM;
+        return Err(invalid(
+            "width_mm",
+            trf!(
+                "Допустимый диапазон: 1–{max} мм.",
+                "Allowed range: 1–{max} mm."
+            ),
+        ));
+    }
+    if !(0.0..=2.0).contains(&input.backlash) {
+        return Err(invalid(
+            "backlash_mm",
+            tr("Допустимый диапазон: 0–2 мм.", "Allowed range: 0–2 mm."),
+        ));
+    }
+    let cos_beta = match kind {
+        Kind::Spur => 1.0,
+        Kind::Helical { beta_deg, .. } | Kind::DoubleHelical { beta_deg, .. } => {
+            beta_deg.to_radians().cos()
+        }
+    };
+    let mut best: Option<(Input, Solved, Option<Helix>)> = None;
+    let mut failure = None;
+    for &module in modules {
+        let trial = Input { module, ..input };
+        match solve_pair(trial, kind) {
+            Ok((design, helix)) => {
+                if best.as_ref().is_none_or(|(chosen, d, _)| {
+                    better_ratio(ratio, (design.ratio, module), (d.ratio, chosen.module))
+                }) {
+                    best = Some((trial, design, helix));
+                }
+            }
+            Err(err) => {
+                let priority = match err.field {
+                    "center_mm" => 0,
+                    "backlash_mm" => 1,
+                    "ratio_tolerance_pct" => 2,
+                    "profile" => 3,
+                    _ => return Err(err),
+                };
+                if failure
+                    .as_ref()
+                    .is_none_or(|(previous, _)| priority > *previous)
+                {
+                    failure = Some((priority, err));
+                }
+            }
+        }
+    }
+    if let Some(result) = best {
+        return Ok(result);
+    }
+    let mut error = failure.map(|(_, err)| err).unwrap_or_else(|| {
+        invalid(
+            "series",
+            tr("Нет модулей для подбора.", "No modules were supplied."),
+        )
+    });
+
+    // On failure only, check the nearest valid geometry outside the requested
+    // tolerance. Pairs already tried by the solver cannot be recoveries.
+    let mut distance_matches = false;
+    let mut nearest: Option<(f64, Solved)> = None;
+    for &module in modules {
+        let Ok(sum) = center_tooth_sum(mm, module / cos_beta) else {
+            continue;
+        };
+        distance_matches = true;
+        if input.backlash > 0.2 * module {
+            continue;
+        }
+        for (z1, z2, actual) in ratio_candidates(sum, ratio) {
+            if let Some((m, d)) = &nearest {
+                if (actual - ratio).abs() > (d.ratio - ratio).abs() {
+                    break;
+                }
+                if !better_ratio(ratio, (actual, module), (d.ratio, *m)) {
+                    continue;
+                }
+            }
+            if within_ratio_tolerance(actual, ratio, error_pct) {
+                continue;
+            }
+            let trial = Input {
+                module,
+                layout: Layout::Teeth(z1, z2),
+                ..input
+            };
+            if let Ok((design, _)) = solve_pair(trial, kind) {
+                nearest = Some((module, design));
+                break;
+            }
+        }
+    }
+    if error.field == "ratio_tolerance_pct" {
+        error.message = tr(
+            "При измеренном межосевом расстоянии и заданном допуске нет геометрически допустимой пары в выбранном наборе.",
+            "No pair in the selected set has valid geometry at the measured centre distance and requested ratio tolerance.",
+        ).into();
+    }
+    if let Some((module, design)) = nearest {
+        let (z1, z2, actual) = (design.pinion.z, design.wheel.z, design.ratio);
+        // Round up to a decimal value that can be entered in the form.
+        let threshold = (ratio_error_pct(actual, ratio) * 1000.0).ceil() / 1000.0;
+        let detail = trf!(
+            "Ближайшая геометрически допустимая пара в выбранном наборе: {z1}/{z2}, i={actual:.8}, нормальный модуль {module} мм.",
+            "Nearest geometrically valid pair in the selected set: {z1}/{z2}, i={actual:.8}, normal module {module} mm."
+        );
+        let tolerance = if threshold <= 5.0 {
+            trf!(
+                "Чтобы использовать эту пару, задайте допуск отношения не менее {threshold:.3} %.",
+                "To use this pair, set the ratio tolerance to at least {threshold:.3}%."
+            )
+        } else {
+            trf!(
+                "Требуемый допуск {threshold:.3} % превышает предел 5 %.",
+                "The required tolerance of {threshold:.3}% exceeds the 5% limit."
+            )
+        };
+        error.message = format!("{} {detail} {tolerance}", error.message);
+    } else if !distance_matches && !modules.is_empty() {
+        error.message.push(' ');
+        error.message.push_str(tr(
+            "Ни один модуль из выбранного набора не даёт измеренное межосевое расстояние с допустимым числом зубьев.",
+            "No module in the selected set fits the measured centre distance with supported tooth counts.",
+        ));
+        if let Some((module, design)) = custom_recovery(input, kind, mm, cos_beta) {
+            let (z1, z2, actual) = (design.pinion.z, design.wheel.z, design.ratio);
+            error.message.push_str(&trf!(
+                " Для ручного выбора: свой нормальный модуль {module} мм, пара {z1}/{z2}, i={actual:.8}.",
+                " For manual selection, enter custom normal module {module} mm for {z1}/{z2}, i={actual:.8}."
+            ));
+        }
+    }
+    Err(error)
+}
+
+fn better_ratio(
+    target: f64,
+    (ratio, module): (f64, f64),
+    (other, other_module): (f64, f64),
+) -> bool {
+    (ratio - target).abs() < (other - target).abs() || (ratio == other && module > other_module)
+}
+
+fn custom_recovery(input: Input, kind: Kind, mm: f64, cos_beta: f64) -> Option<(f64, Solved)> {
+    let minimum = MIN_MODULE_MM.max(input.backlash / 0.2);
+    let Layout::FixedCenter {
+        ratio, error_pct, ..
+    } = input.layout
+    else {
+        return None;
+    };
+    // One calculated normal module per supported tooth sum. Use the original
+    // fixed-centre input, so the solver checks both geometry and ratio tolerance.
+    for sum in (2 * MIN_TEETH..=2 * MAX_TEETH).rev() {
+        let module = (2.0 * mm / f64::from(sum)) * cos_beta;
+        if module > MAX_MODULE_MM {
+            break;
+        }
+        if module < minimum
+            || !ratio_candidates(sum, ratio)
+                .next()
+                .is_some_and(|(_, _, actual)| within_ratio_tolerance(actual, ratio, error_pct))
+        {
+            continue;
+        }
+        let trial = Input { module, ..input };
+        if let Ok((design, _)) = solve_pair(trial, kind) {
+            return Some((module, design));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spur::Layout;
+    use crate::{i18n::Lang, spur::with_lang, tooth_catalog::row};
 
     fn reference() -> Input {
         Input {
@@ -151,6 +361,211 @@ mod tests {
             backlash: 0.0,
             torque: Some(30.0),
         }
+    }
+
+    fn fixed(mm: f64, ratio: f64, error_pct: f64) -> Input {
+        Input {
+            layout: Layout::FixedCenter {
+                mm,
+                ratio,
+                error_pct,
+            },
+            ..reference()
+        }
+    }
+
+    fn fit_error(input: Input, kind: Kind, modules: &[f64]) -> Invalid {
+        fit_module(input, kind, modules)
+            .err()
+            .expect("fit should fail")
+    }
+
+    #[test]
+    fn mounted_spur_prefers_valid_ratio_over_undercut_pair() {
+        with_lang(Lang::En, || {
+            let input = fixed(50.0, 1.94, 0.1);
+            let err = fit_error(input, Kind::Spur, &[2.0]);
+            assert_eq!(err.field, "profile");
+            assert!(
+                err.message
+                    .contains("Tooth pair 17/33: Risk of pinion undercut"),
+                "{}",
+                err.message
+            );
+            assert!(
+                err.message
+                    .contains("18/32, i=1.77777778, normal module 2 mm"),
+                "{}",
+                err.message
+            );
+            assert!(
+                err.message.contains("8.362% exceeds the 5% limit"),
+                "{}",
+                err.message
+            );
+            assert!(!err.message.contains("set the ratio tolerance"));
+
+            let (trial, design, helix) =
+                fit_module(input, Kind::Spur, row("iso").unwrap().modules).unwrap();
+            assert_eq!(
+                (trial.module, design.pinion.z, design.wheel.z),
+                (1.0, 34, 66)
+            );
+            assert_eq!((design.center, design.ratio), (50.0, 66.0 / 34.0));
+            assert_eq!(
+                (trial.width, trial.backlash, trial.torque),
+                (input.width, input.backlash, input.torque)
+            );
+            assert!(matches!(
+                trial.layout,
+                Layout::FixedCenter {
+                    mm: 50.0,
+                    ratio: 1.94,
+                    error_pct: 0.1
+                }
+            ));
+            assert!(helix.is_none());
+        });
+    }
+
+    #[test]
+    fn exact_tolerance_is_strict_and_recovery_rounds_up() {
+        with_lang(Lang::En, || {
+            for ratio in [1.94, 66.0 / 34.0 + f64::EPSILON] {
+                let err = fit_error(fixed(50.0, ratio, 0.0), Kind::Spur, &[1.0]);
+                assert_eq!(err.field, "ratio_tolerance_pct");
+                assert!(
+                    err.message
+                        .contains("34/66, i=1.94117647, normal module 1 mm")
+                );
+            }
+            let err = fit_error(fixed(50.0, 1.94, 0.0), Kind::Spur, &[1.0]);
+            assert!(err.message.contains("at least 0.061%"), "{}", err.message);
+            let err = fit_error(fixed(50.0, 1.94, 0.0), Kind::Spur, &[2.0, 1.0]);
+            assert!(
+                err.message
+                    .contains("34/66, i=1.94117647, normal module 1 mm")
+            );
+            assert!(err.message.contains("at least 0.061%"));
+            assert!(!err.message.contains("17/33"));
+            assert!(fit_module(fixed(50.0, 1.94, 0.060), Kind::Spur, &[1.0]).is_err());
+            assert!(fit_module(fixed(50.0, 1.94, 0.061), Kind::Spur, &[1.0]).is_ok());
+            assert!(fit_module(fixed(50.0, 66.0 / 34.0, 0.0), Kind::Spur, &[1.0]).is_ok());
+        });
+    }
+
+    #[test]
+    fn selects_larger_module_on_equal_ratio_and_keeps_other_valid_pairs() {
+        let (trial, design, _) =
+            fit_module(fixed(72.0, 2.0, 0.0), Kind::Spur, &[2.0, 1.5]).unwrap();
+        assert_eq!(
+            (trial.module, design.pinion.z, design.wheel.z),
+            (2.0, 24, 48)
+        );
+        let input = fixed(72.0, 2.06, 5.0);
+        assert!(fit_module(input, Kind::Spur, &[2.0]).is_ok());
+        let (trial, design, _) = fit_module(input, Kind::Spur, &[2.0, 1.0]).unwrap();
+        assert_eq!(
+            (trial.module, design.pinion.z, design.wheel.z),
+            (1.0, 47, 97)
+        );
+
+        let (_, design, _) = fit_module(fixed(52.0, 1.98, 5.0), Kind::Spur, &[2.0]).unwrap();
+        assert_eq!((design.pinion.z, design.wheel.z), (18, 34));
+    }
+
+    #[test]
+    fn only_the_selected_row_can_win_and_custom_guidance_is_reproducible() {
+        with_lang(Lang::En, || {
+            let input = fixed(50.0, 1.94, 0.1);
+            let err = fit_error(input, Kind::Spur, row("iso2").unwrap().modules);
+            assert_eq!(err.field, "center_mm");
+            let (_, advice) = err
+                .message
+                .split_once("enter custom normal module ")
+                .expect(&err.message);
+            let (module, pair) = advice.split_once(" mm for ").unwrap();
+            let module: f64 = module.parse().unwrap();
+            let (_, design, _) = fit_module(input, Kind::Spur, &[module]).unwrap();
+            assert_eq!(module, 100.0 / 150.0);
+            assert_eq!(
+                (design.pinion.z, design.wheel.z, design.ratio),
+                (51, 99, 99.0 / 51.0)
+            );
+            assert!(pair.starts_with(&format!("{}/{},", design.pinion.z, design.wheel.z)));
+            assert!((design.center - 50.0).abs() <= 1e-6);
+        });
+    }
+
+    #[test]
+    fn helical_fitting_and_recovery_use_normal_modules() {
+        with_lang(Lang::En, || {
+            let kind = Kind::Helical {
+                beta_deg: 20.0,
+                hand: -1.0,
+            };
+            let mm = 72.0 / 20_f64.to_radians().cos();
+            let input = fixed(mm, 2.0, 0.0);
+            let (trial, design, helix) = fit_module(input, kind, &[1.0, 2.0]).unwrap();
+            assert_eq!(
+                (trial.module, design.pinion.z, design.wheel.z),
+                (2.0, 24, 48)
+            );
+            let helix = helix.unwrap();
+            assert_eq!(
+                (helix.module_t, helix.beta_deg, helix.hand),
+                (2.0 / 20_f64.to_radians().cos(), 20.0, -1.0)
+            );
+            assert!((design.center - mm).abs() <= 1e-6);
+            assert!(fit_module(input, Kind::Spur, &[2.0]).is_err());
+
+            let err = fit_error(input, kind, &[2.5]);
+            let (_, advice) = err
+                .message
+                .split_once("enter custom normal module ")
+                .expect(&err.message);
+            let (module, _) = advice.split_once(" mm for ").unwrap();
+            let module = module.parse().unwrap();
+            let (_, design, _) = fit_module(input, kind, &[module]).unwrap();
+            assert!((design.center - mm).abs() <= 1e-6);
+            assert_eq!(design.ratio, 2.0);
+        });
+    }
+
+    #[test]
+    fn impossible_geometry_and_unrelated_field_errors_stay_distinct() {
+        with_lang(Lang::En, || {
+            let err = fit_error(fixed(1000.0, 8.0, 0.0), Kind::Spur, &[0.5]);
+            assert_eq!(err.field, "center_mm");
+            assert!(!err.message.contains("enter custom"));
+            assert!(!err.message.contains("set the ratio tolerance"));
+
+            let input = fixed(50.0, 1.94, 0.1);
+            let err = fit_error(
+                Input {
+                    backlash: 0.5,
+                    ..input
+                },
+                Kind::Spur,
+                &[1.0, 2.0],
+            );
+            assert_eq!(err.field, "backlash_mm");
+            let kind = Kind::DoubleHelical {
+                beta_deg: 20.0,
+                hand: 1.0,
+                gap_mm: 0.0,
+            };
+            let err = fit_error(
+                Input {
+                    width: 1.0,
+                    ..input
+                },
+                kind,
+                &[1.0, 2.0],
+            );
+            assert_eq!(err.field, "width_mm");
+            assert!(err.message.contains("at least 1 mm per half"));
+        });
     }
 
     #[test]

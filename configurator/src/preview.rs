@@ -10,7 +10,7 @@ pub(super) fn active() -> Result<bool, PluginError> {
 
 pub(super) fn finish(mut report: Value, progress: &mut Progress) -> Result<String, PluginError> {
     host("view.fit", json!({}))?;
-    progress.complete("готово");
+    progress.complete(crate::spur::tr("готово", "done"));
     report["preview"] = json!(true);
     report["preview_geometry"] = json!(true);
     report["preview_kind"] = json!("exact_brep");

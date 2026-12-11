@@ -4,7 +4,7 @@
 //! production tooth surface, or tooth-contact analysis.  The worm throat is a
 //! circular-arc hourglass in the axial plane; wheel grooves are sampled from
 //! the virtual-hob sweep equations documented in SPATIAL.md.
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr};
 use crate::za::WheelSection;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -83,7 +83,10 @@ impl Globoid {
     fn bad_worm(&self) -> Invalid {
         invalid(
             "worm_length_mm",
-            "Глобоидная горловина не покрывает выбранную длину или линия зуба сворачивается. Уменьшите длину либо измените межосевое и профиль.",
+            tr(
+                "Глобоидная горловина не покрывает выбранную длину или линия зуба сворачивается. Уменьшите длину либо измените межосевое и профиль.",
+                "The globoid throat does not cover the selected length or the tooth trace collapses. Reduce the length or change the center distance and profile.",
+            ),
         )
     }
 
@@ -91,7 +94,10 @@ impl Globoid {
         if !(self.root_radius < self.pitch_radius && self.pitch_radius < self.tip_radius) {
             return Err(invalid(
                 "worm_reference_diameter_mm",
-                "Для глобоидного червяка нужны впадина ниже делительного радиуса и вершина выше него.",
+                tr(
+                    "Для глобоидного червяка нужны впадина ниже делительного радиуса и вершина выше него.",
+                    "A globoid worm needs a root below and a tip above the pitch radius.",
+                ),
             ));
         }
         let half = self.length / 2.0;
@@ -265,7 +271,10 @@ impl Globoid {
     fn bad_wheel(&self) -> Invalid {
         invalid(
             "wheel_face_width_mm",
-            "Глобоидная численная огибающая пуста, складчата или перекрывает соседнюю впадину. Уменьшите ширину венца либо измените длину и геометрию червяка.",
+            tr(
+                "Глобоидная численная огибающая пуста, складчата или перекрывает соседнюю впадину. Уменьшите ширину венца либо измените длину и геометрию червяка.",
+                "The globoid numeric envelope is empty, folded, or overlaps the adjacent slot. Reduce the rim width or change the worm length and geometry.",
+            ),
         )
     }
 
@@ -282,7 +291,10 @@ impl Globoid {
         if self.teeth > 72 {
             return Err(invalid(
                 "wheel_teeth",
-                "3D-построение червячного колеса ограничено 72 зубьями.",
+                tr(
+                    "3D-построение червячного колеса ограничено 72 зубьями.",
+                    "The 3D worm-wheel build is limited to 72 teeth.",
+                ),
             ));
         }
         let m = self.module();

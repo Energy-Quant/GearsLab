@@ -1,3 +1,4 @@
+use crate::spur::{tr, trf};
 use crate::{Gear, Input, Invalid, Layout, cylindrical::Section, invalid, reference, spur};
 use serde_json::{Value, json};
 use std::f64::consts::{PI, TAU};
@@ -9,7 +10,7 @@ fn dim(v: &Value, key: &'static str, default: f64, lo: f64, hi: f64) -> Result<f
     if (lo..=hi).contains(&x) {
         Ok(x)
     } else {
-        Err(invalid(key, format!("Допустимый диапазон: {lo}–{hi} мм.")))
+        Err(invalid(key, trf!("Допустимый диапазон: {lo}–{hi} мм.", "Allowed range: {lo}–{hi} mm.")))
     }
 }
 
@@ -18,7 +19,7 @@ fn count(v: &Value, key: &'static str, default: u32, lo: u32, hi: u32) -> Result
     if (lo..=hi).contains(&n) {
         Ok(n)
     } else {
-        Err(invalid(key, format!("Допустимый диапазон: {lo}–{hi}.")))
+        Err(invalid(key, trf!("Допустимый диапазон: {lo}–{hi}.", "Allowed range: {lo}–{hi}.")))
     }
 }
 
@@ -53,7 +54,10 @@ impl Teeth {
             _ => {
                 return Err(invalid(
                     "planetary_tooth_type",
-                    "Выберите тип зубьев планетарной передачи.",
+                    tr(
+                        "Выберите тип зубьев планетарной передачи.",
+                        "Select the planetary transmission tooth type.",
+                    ),
                 ));
             }
         };
@@ -61,7 +65,7 @@ impl Teeth {
         if !(5.0..=35.0).contains(&beta) {
             return Err(invalid(
                 "helix_angle_deg",
-                "Допустимый угол наклона: 5–35°.",
+                tr("Допустимый угол наклона: 5–35°.", "Allowed helix angle: 5–35°."),
             ));
         }
         let signed = match v.get("pinion_hand").map_or(Some("right"), Value::as_str) {
@@ -70,7 +74,10 @@ impl Teeth {
             _ => {
                 return Err(invalid(
                     "pinion_hand",
-                    "Выберите направление зубьев солнца.",
+                    tr(
+                        "Выберите направление зубьев солнца.",
+                        "Select the sun tooth hand.",
+                    ),
                 ));
             }
         };
@@ -120,7 +127,10 @@ impl Planetary {
         if !(zs + zr).is_multiple_of(n) {
             return Err(invalid(
                 "planet_count",
-                "Нельзя собрать равномерно: сумма зубьев солнца и короны не делится на число сателлитов.",
+                tr(
+                    "Нельзя собрать равномерно: сумма зубьев солнца и короны не делится на число сателлитов.",
+                    "For even planet spacing, choose a planet count that divides the sum of the sun and ring tooth counts.",
+                ),
             ));
         }
         let alpha_n = 20_f64.to_radians();
@@ -146,7 +156,10 @@ impl Planetary {
         if neighbor <= 0.0 {
             return Err(invalid(
                 "planet_count",
-                "Окружности вершин соседних сателлитов касаются или пересекаются.",
+                tr(
+                    "Окружности вершин соседних сателлитов касаются или пересекаются.",
+                    "The tip circles of adjacent planets touch or intersect.",
+                ),
             ));
         }
         let pitch = module_t * f64::from(zr) / 2.0;
@@ -170,14 +183,20 @@ impl Planetary {
         {
             return Err(invalid(
                 "planet_teeth",
-                "Контакт выходит за рабочую эвольвенту внутренней пары либо контур короны заострён. Измените числа зубьев.",
+                tr(
+                    "Контакт выходит за рабочую эвольвенту внутренней пары либо контур короны заострён. Измените числа зубьев.",
+                    "Contact leaves the working involute of the internal pair, or the ring outline is pointed. Change the tooth counts.",
+                ),
             ));
         }
         let eps_internal = (to - from) / (PI * module_t * alpha.cos());
         if eps_internal <= 0.0 || eps_internal + overlap < 1.0 {
             return Err(invalid(
                 "planet_teeth",
-                "Недостаточное перекрытие внутреннего зацепления.",
+                tr(
+                    "Недостаточное перекрытие внутреннего зацепления.",
+                    "Insufficient contact ratio of the internal mesh.",
+                ),
             ));
         }
         let out = f64::from(zs) / f64::from(zs + zr);
@@ -253,7 +272,10 @@ fn ring_boundary(g: Gear, alpha: f64, phase: f64, tol: f64) -> Result<Vec<Point>
     if size > 4096 {
         return Err(invalid(
             "backlash_mm",
-            "Для указанного зазора эскиз короны превышает лимит CAD. Увеличьте зазор или уменьшите число зубьев.",
+            tr(
+                "Для указанного зазора эскиз короны превышает лимит CAD. Увеличьте зазор или уменьшите число зубьев.",
+                "For this backlash the ring outline exceeds the CAD limit. Increase the backlash or reduce the tooth count.",
+            ),
         ));
     }
     let mut pts = Vec::with_capacity(size as usize);
@@ -307,7 +329,10 @@ impl HousingProfile {
         if !f.is_finite() || f < 1e-4 {
             return Err(invalid(
                 "stator_style",
-                "Между цевками недостаточно места для плавного перехода. Уменьшите радиус цевки или число цевок.",
+                tr(
+                    "Между цевками недостаточно места для плавного перехода. Уменьшите радиус цевки или число цевок.",
+                    "Not enough room between the rollers for a smooth transition. Reduce the roller radius or count.",
+                ),
             ));
         }
         let center = [contact[0] + f * ux, contact[1] + f * uy];
@@ -370,7 +395,10 @@ impl Cycloidal {
             _ => {
                 return Err(invalid(
                     "stator_style",
-                    "Выберите отдельные цевки или цельный корпус.",
+                    tr(
+                        "Выберите отдельные цевки или цельный корпус.",
+                        "Select separate rollers or a solid housing.",
+                    ),
                 ));
             }
         };
@@ -390,11 +418,14 @@ impl Cycloidal {
         if h >= r {
             return Err(invalid(
                 "eccentricity_mm",
-                "Условие короткой эпитрохоиды: N·e < R.",
+                tr(
+                    "Условие короткой эпитрохоиды: N·e < R.",
+                    "Reduce eccentricity e or roller count N, or increase the roller pitch-circle radius R, so N·e < R.",
+                ),
             ));
         }
         if rr >= r * (PI / nn).sin() {
-            return Err(invalid("roller_radius_mm", "Соседние цевки пересекаются."));
+            return Err(invalid("roller_radius_mm", tr("Соседние цевки пересекаются.", "Adjacent rollers intersect.")));
         }
         let a = r * r + nn * h * h;
         let b = r * h * (nn + 1.0);
@@ -406,26 +437,38 @@ impl Cycloidal {
         if offset_factor >= 1.0 || rho >= (r - e) * (r - h) / (r + h) {
             return Err(invalid(
                 "roller_radius_mm",
-                "Для данного эксцентриситета эквидистанта имеет особую точку или выходит за границу однозначного радиального профиля черновика.",
+                tr(
+                    "Для данного эксцентриситета эквидистанта имеет особую точку или выходит за границу однозначного радиального профиля черновика.",
+                    "For this eccentricity the equidistant has a singular point or leaves the bound of the single-valued radial draft profile.",
+                ),
             ));
         }
         let hole = pin + e + relief;
         if output_circle + hole >= r - e - rho - relief / 2.0 || output_circle - hole <= bore {
             return Err(invalid(
                 "output_circle_radius_mm",
-                "Отверстия выходных пальцев не помещаются между отверстием эксцентрика и рабочим профилем.",
+                tr(
+                    "Отверстия выходных пальцев не помещаются между отверстием эксцентрика и рабочим профилем.",
+                    "The output-pin holes do not fit between the eccentric bore and the working profile.",
+                ),
             ));
         }
         if hole >= output_circle * (PI / f64::from(output_count)).sin() {
             return Err(invalid(
                 "output_pin_count",
-                "Отверстия соседних выходных пальцев касаются или пересекаются.",
+                tr(
+                    "Отверстия соседних выходных пальцев касаются или пересекаются.",
+                    "The holes of adjacent output pins touch or intersect.",
+                ),
             ));
         }
         if bore + e + 1.0 >= r - rr - 1.0 {
             return Err(invalid(
                 "bore_radius_mm",
-                "Фланец эксцентрика не помещается внутри неподвижного кольца.",
+                tr(
+                    "Фланец эксцентрика не помещается внутри неподвижного кольца.",
+                    "The eccentric flange does not fit inside the fixed ring.",
+                ),
             ));
         }
         let out = -1.0 / (nn - 1.0);
@@ -463,7 +506,10 @@ impl Cycloidal {
             if inner > r + 0.875 * rr {
                 return Err(invalid(
                     "stator_style",
-                    "Цельный корпус заходит в зону движения диска или не соединяется с выступами. Уменьшите эксцентриситет, увеличьте радиус цевки или выберите отдельные цевки.",
+                    tr(
+                        "Цельный корпус заходит в зону движения диска или не соединяется с выступами. Уменьшите эксцентриситет, увеличьте радиус цевки или выберите отдельные цевки.",
+                        "The solid housing enters the disc travel zone or does not join the lobes. Reduce the eccentricity, increase the roller radius, or choose separate rollers.",
+                    ),
                 ));
             }
             result.stator = Stator::Housing {
@@ -518,7 +564,10 @@ impl Cycloidal {
             if (angles.len() + intervals.len()) * lobes as usize > 2048 {
                 return Err(invalid(
                     "radial_relief_mm",
-                    "Для заданного облегчения нужно более 2048 отрезков контура — предел эскиза GearLab. Измените облегчение или эксцентриситет.",
+                    tr(
+                        "Для заданного облегчения нужно более 2048 отрезков контура — предел эскиза GearLab. Измените облегчение или эксцентриситет.",
+                        "The given relief needs more than 2048 outline segments — the GearLab sketch limit. Change the relief or eccentricity.",
+                    ),
                 ));
             }
         }
@@ -542,31 +591,36 @@ impl Stage {
         match entry {
             "planetary-draft" => Planetary::solve(v).map(Self::Planetary),
             "cycloidal-draft" => Cycloidal::solve(v).map(Self::Cycloidal),
-            _ => Err(invalid("entry", "Неизвестная схема передачи.")),
+            _ => Err(invalid(
+                "entry",
+                tr("Неизвестная схема передачи.", "Unknown transmission scheme."),
+            )),
         }
     }
 
     pub fn summary(&self) -> (String, String) {
         match self {
             Self::Planetary(p) => (
-                format!("i={:.3} · zк={}", 1.0 / p.out, p.ring.z),
-                format!(
+                trf!("i={:.3} · zк={}", "i={:.3} · zr={}", 1.0 / p.out, p.ring.z),
+                trf!(
                     "Корона неподвижна. Солнце → водило; выход сонаправлен входу. Радиус орбиты {:.2} мм, зазор между соседними сателлитами {:.2} мм. Без оценки прочности.",
+                    "Ring is fixed. Sun → carrier; output co-rotates with input. Orbit radius {:.2} mm, clearance between adjacent planets {:.2} mm. No strength rating.",
                     p.a, p.neighbor
                 ),
             ),
             Self::Cycloidal(p) => (
-                format!("i={} · {} выступов", p.n - 1, p.n - 1),
-                format!(
+                trf!("i={} · {} выступов", "i={} · {} lobes", p.n - 1, p.n - 1),
+                trf!(
                     "{} Эксцентрик → пальцевый выход; вращение обратное. Расчётный Ø отверстия под выходной палец {:.2} мм.{} Без оценки прочности.",
+                    "{} Eccentric → pin output; rotation is reversed. Design Ø of the output-pin hole {:.2} mm.{} No strength rating.",
                     match p.stator {
-                        Stator::Pins => "Отдельные цевки неподвижны.".to_owned(),
-                        Stator::Housing { .. } => "Цельный корпус неподвижен.".to_owned(),
+                        Stator::Pins => tr("Отдельные цевки неподвижны.", "Separate rollers are fixed.").to_owned(),
+                        Stator::Housing { .. } => tr("Цельный корпус неподвижен.", "The solid housing is fixed.").to_owned(),
                     },
                     2.0 * p.hole,
                     match p.stator {
                         Stator::Housing { outer, .. } =>
-                            format!(" Наружный Ø корпуса {:.2} мм.", 2.0 * outer),
+                            trf!(" Наружный Ø корпуса {:.2} мм.", " Housing outer Ø {:.2} mm.", 2.0 * outer),
                         Stator::Pins => String::new(),
                     }
                 ),

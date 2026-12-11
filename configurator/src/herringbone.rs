@@ -1,6 +1,7 @@
 //! Native twisted rims. The two herringbone flanks meet at a real B-rep edge,
 //! without asking a Boolean to intersect every coincident tooth at the seam.
 use super::Section;
+use crate::spur::{tr, trf};
 use crate::{PluginError, craft::plugin::control, host};
 use serde_json::{Value, json};
 
@@ -63,7 +64,7 @@ pub(crate) fn twisted_outline(
     let mut halves = Vec::new();
     for (i, section) in sections.into_iter().flatten().enumerate() {
         if let (1, Some(radius)) = (i, relief) {
-            checkpoint("цилиндр центральной канавки")?;
+            checkpoint(tr("цилиндр центральной канавки", "center groove cylinder"))?;
             host(
                 "solid.cylinder",
                 json!({
@@ -75,7 +76,7 @@ pub(crate) fn twisted_outline(
         let k = i + 1;
         let profile = format!("{role} outline {k}");
         let path = format!("{role} axis {k}");
-        checkpoint(&format!("профиль венца {k}"))?;
+        checkpoint(&trf!("профиль венца {k}", "rim profile {k}"))?;
         let (s, c) = section.phase_rad.sin_cos();
         let rotated: Vec<_> = points
             .iter()
@@ -96,7 +97,7 @@ pub(crate) fn twisted_outline(
             )?;
         }
         host("sketch.finish", json!({}))?;
-        checkpoint(&format!("ось венца {k}"))?;
+        checkpoint(&trf!("ось венца {k}", "rim axis {k}"))?;
         host(
             "sketch.create",
             json!({
@@ -109,7 +110,7 @@ pub(crate) fn twisted_outline(
             json!({"points":[[0,0],[0,section.length_mm]]}),
         )?;
         host("sketch.finish", json!({}))?;
-        checkpoint(&format!("винтовая поверхность {k}"))?;
+        checkpoint(&trf!("винтовая поверхность {k}", "helical surface {k}"))?;
         let mut sweep = json!({
             "sketch":profile,"path_sketch":path,"path":["l1"],"twist":section.turn_deg,
             "name":format!("{role} helical face {k}"),
@@ -129,7 +130,7 @@ pub(crate) fn twisted_outline(
         let built = host("solid.sweep", sweep)?;
         if stitch {
             let body = only_created(&built)?.to_owned();
-            checkpoint(&format!("открытие торца {k} на линии стыка"))?;
+            checkpoint(&trf!("открытие торца {k} на линии стыка", "opening face {k} at the seam"))?;
             let cap = host(
                 "surface.unstitch",
                 json!({"body":body,"faces":[[cap_x,0,seam]]}),
@@ -139,10 +140,10 @@ pub(crate) fn twisted_outline(
         }
     }
     if stitch {
-        checkpoint("сшивка встречных венцов")?;
+        checkpoint(tr("сшивка встречных венцов", "stitching the mating rims"))?;
         host("surface.stitch", json!({"bodies":halves}))?;
     }
-    checkpoint("проверка замкнутого тела")?;
+    checkpoint(tr("проверка замкнутого тела", "closed-body check"))?;
     let measured = host("inspect.measure", json!({"bodies":[role]}))?;
     let valid = measured["bodies"].as_array().is_some_and(|bodies| matches!(
         bodies.as_slice(), [b] if b["name"] == role && b["closed"] == true

@@ -1,7 +1,8 @@
 //! Native CAD construction for the numerical Hindley-type globoid draft.
+use crate::spur::{tr, trf};
 use crate::{
     PluginError, Progress, field, globoid, host, invalid, make_motion_link, move_placed_occurrence,
-    preview, reference, za_cad,
+    manufacture, preview, reference, za_cad,
 };
 use serde_json::{Value, json};
 
@@ -29,21 +30,30 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     if !(5.0..=1000.0).contains(&length) {
         return Err(field(invalid(
             "worm_length_mm",
-            "Допустимая длина нарезки для 3D: 5–1000 мм; для глобоидного червяка дополнительно действуют пределы горловины.",
+            tr(
+                "Допустимая длина нарезки для 3D: 5–1000 мм; для глобоидного червяка дополнительно действуют пределы горловины.",
+                "Allowed cutting length for 3D: 5–1000 mm; the globoid worm additionally has throat limits.",
+            ),
         )));
     }
     let pressure = reference::number(v, "axial_pressure_angle_deg", 20.0).map_err(field)?;
     if !(14.5..=25.0).contains(&pressure) {
         return Err(field(invalid(
             "axial_pressure_angle_deg",
-            "Допустимый номинальный угол: 14,5–25°.",
+            tr(
+                "Допустимый номинальный угол: 14,5–25°.",
+                "Allowed nominal angle: 14.5–25°.",
+            ),
         )));
     }
     let starts = report["input"]["starts"].as_u64().unwrap() as u32;
     if !(1..=4).contains(&starts) {
         return Err(field(invalid(
             "starts",
-            "3D-построение ограничено четырьмя заходами червяка; это не ограничение справочного расчёта.",
+            tr(
+                "3D-построение ограничено четырьмя заходами червяка; это не ограничение справочного расчёта.",
+                "The 3D build is limited to four worm starts; this is not a limit of the reference calculation.",
+            ),
         )));
     }
     let teeth = report["input"]["wheel_teeth"].as_u64().unwrap() as u32;
@@ -70,7 +80,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         if !(1.0..=1000.0).contains(&width) {
             return Err(field(invalid(
                 "wheel_face_width_mm",
-                "Допустимая ширина зубчатого венца: 1–1000 мм; фактический предел задаёт численная огибающая.",
+                tr(
+                    "Допустимая ширина зубчатого венца: 1–1000 мм; фактический предел задаёт численная огибающая.",
+                    "Allowed toothed-rim width: 1–1000 mm; the actual limit is set by the numeric envelope.",
+                ),
             )));
         }
         Some(width)
@@ -84,8 +97,9 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         if !(blank == 0.0 || (width..=1000.0).contains(&blank)) {
             return Err(field(invalid(
                 "wheel_blank_width_mm",
-                format!(
-                    "Ширина заготовки: 0 (как у зубчатого венца) либо от ширины венца {width} мм до 1000 мм."
+                trf!(
+                    "Ширина заготовки: 0 (как у зубчатого венца) либо от ширины венца {width} мм до 1000 мм.",
+                    "Blank width: 0 (same as the toothed rim) or from the rim width {width} mm to 1000 mm."
                 ),
             )));
         }
@@ -166,7 +180,10 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     if attached && !pair {
         return Err(field(invalid(
             "build_mode",
-            "Отдельный червяк не является передачей: установка на валы доступна только для пары.",
+            tr(
+                "Отдельный червяк не является передачей: установка на валы доступна только для пары.",
+                "A lone worm is not a transmission: shaft mounting is available only for the pair.",
+            ),
         )));
     }
     let parts = crate::workflow::parts(v);
@@ -187,7 +204,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     let worm_shaft = ([0.0; 3], [0.0, 0.0, 1.0]);
     let wheel_shaft = ([0.0, center, 0.0], [1.0, 0.0, 0.0]);
     let att = if attached {
-        Some(crate::attachment::prepare(
+        Some(crate::attachment::prepare_seated(
             v,
             &[
                 crate::attachment::Shaft {
@@ -199,7 +216,21 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
                     axis: wheel_shaft.1,
                 },
             ],
+            &[
+                worm_sections
+                    .first()
+                    .zip(worm_sections.last())
+                    .map(|(low, high)| [low.z, high.z]),
+                wheel_sections
+                    .as_deref()
+                    .and_then(|sections| za_cad::wheel_seats(sections, face_width, blank_width)),
+            ],
         )?)
+    } else {
+        None
+    };
+    let target = if let Some(att) = &att {
+        manufacture::target(v, att, &[Some("Globoid worm"), Some("Wheel")])?
     } else {
         None
     };
@@ -207,7 +238,10 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         report["input"]["build_mode"] = mode.clone();
         report["build_mode"] = mode.clone();
     }
-    let mut progress = Progress::new(if pair { 4 } else { 2 }, "глобоидный червяк");
+    if is_preview && let Some(t) = target.as_ref() {
+        return Ok(manufacture::preview_report(t, report));
+    }
+    let mut progress = Progress::new(if pair { 4 } else { 2 }, tr("глобоидный червяк", "globoid worm"));
     let worm_occurrence = pair.then(|| new_member("Worm")).transpose()?;
     let mut loft_sections = Vec::new();
     for (i, section) in worm_sections.iter().enumerate() {
@@ -240,9 +274,9 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         host("solid.loft", command)?;
     }
     progress.complete(if pair {
-        "колесо"
+        tr("колесо", "wheel")
     } else {
-        "проверка"
+        tr("проверка", "check")
     });
     if is_preview && !pair {
         return preview::finish(report, &mut progress);
@@ -253,7 +287,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         })? / 2.0;
         let wheel_id =
             za_cad::build_wheel(sections, wheel_root, face_width, blank_width, outer_radius)?;
-        progress.complete("компоновка");
+        progress.complete(tr("компоновка", "layout"));
         host("component.activate", json!({"component":0}))?;
         let wheel_local = [
             [0.0, 0.0, 1.0, 0.0],
@@ -266,8 +300,12 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         } else {
             move_placed_occurrence(wheel_id, wheel_local)?;
         }
+        if let Some(target) = target {
+            report["wheel_geometry_generated"] = json!(!is_preview);
+            return manufacture::finish(&target, report, &mut progress, is_preview);
+        }
         if is_preview {
-            progress.complete("предпросмотр");
+            progress.complete(tr("предпросмотр", "preview"));
             return preview::finish(report, &mut progress);
         }
         report["wheel_geometry_generated"] = json!(true);
@@ -295,7 +333,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
                 report["motion_study"] = crate::attachment::study("Worm shaft", 360.0)?;
             }
         }
-        progress.complete("проверка");
+        progress.complete(tr("проверка", "check"));
     }
     {
         let names: Vec<&str> = if pair {
@@ -326,6 +364,6 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     host("view.fit", json!({}))?;
     report["geometry_generated"] = json!(true);
     host("storage.set", json!({"document":report}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }

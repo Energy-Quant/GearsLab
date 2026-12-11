@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr};
 
 type Vec3 = [f64; 3];
 pub type Matrix = [[f64; 4]; 3];
@@ -50,12 +50,18 @@ fn lines(selection: &Value) -> Result<[Line; 2], Invalid> {
     let fail = |message| invalid("selection", message);
     let Some([a, b]) = selection["items"].as_array().map(Vec::as_slice) else {
         return Err(fail(
-            "Выделите ровно две оси, цилиндрические грани или круглые кромки.",
+            tr(
+                "Выделите ровно две оси, цилиндрические грани или круглые кромки.",
+                "Select exactly two axes, cylindrical faces, or circular edges.",
+            ),
         ));
     };
     let (Some((p, u)), Some((q, v))) = (line(a), line(b)) else {
         return Err(fail(
-            "Нужны ось, цилиндрическая грань или круглая кромка; плоские грани и прямые рёбра не подходят.",
+            tr(
+                "Нужны ось, цилиндрическая грань или круглая кромка; плоские грани и прямые рёбра не подходят.",
+                "An axis, cylindrical face, or circular edge is needed; planar faces and straight edges do not qualify.",
+            ),
         ));
     };
     Ok([(p, u), (q, v)])
@@ -66,18 +72,27 @@ fn perpendicular(a: Line, b: Line, angular_tol: f64) -> Result<(Vec3, f64), Inva
     let [(p, u), (q, v)] = [a, b];
     if norm(cross(u, v)) > angular_tol {
         return Err(fail(
-            "Оси не параллельны. Для цилиндрической пары нужны две параллельные оси.",
+            tr(
+                "Оси не параллельны. Для цилиндрической пары нужны две параллельные оси.",
+                "The axes are not parallel. A cylindrical pair needs two parallel axes.",
+            ),
         ));
     }
     let delta = std::array::from_fn(|i| q[i] - p[i]);
     let offset = cross(u, cross(delta, u));
     let center = norm(offset);
     if center <= 1e-6 {
-        return Err(fail("Оси совпадают; межосевое расстояние равно нулю."));
+        return Err(fail(tr(
+            "Оси совпадают; межосевое расстояние равно нулю.",
+            "The axes coincide; the center distance is zero.",
+        )));
     }
     if !(12.0..=1000.0).contains(&center) {
         return Err(fail(
-            "Межосевое расстояние вне диапазона GearLab: 12–1000 мм.",
+            tr(
+                "Межосевое расстояние вне диапазона GearLab: 12–1000 мм.",
+                "Center distance outside the GearLab range: 12–1000 mm.",
+            ),
         ));
     }
     Ok((offset, center))
@@ -114,7 +129,12 @@ impl Binding {
     }
 
     pub fn decode(text: &str) -> Result<Self, Invalid> {
-        let fail = || invalid("axis_binding", "Привязка повреждена. Выберите оси заново.");
+        let fail = || {
+            invalid(
+                "axis_binding",
+                tr("Привязка повреждена. Выберите оси заново.", "The binding is corrupted. Select the axes again."),
+            )
+        };
         let v: Value = serde_json::from_str(text).map_err(|_| fail())?;
         let Some([a, b]) = v["lines"].as_array().map(Vec::as_slice) else {
             return Err(fail());
@@ -142,7 +162,10 @@ impl Binding {
         if self.token != *actual {
             return Err(invalid(
                 "axis_binding",
-                "Документ изменился после выбора осей. Закройте форму и выполните привязку заново.",
+                tr(
+                    "Документ изменился после выбора осей. Закройте форму и выполните привязку заново.",
+                    "The document changed after the axes were selected. Close the form and rebind.",
+                ),
             ));
         }
         Ok(())
@@ -198,7 +221,31 @@ pub fn transform_matches(matrix: Matrix, reply: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{i18n::Lang, spur::with_lang};
     use serde_json::json;
+
+    #[test]
+    fn english_axis_errors_preserve_selection_and_binding_contract() {
+        let selection = json!({"items":[
+            {"type":"axis","origin":[0,0,0],"direction":[0,0,1]},
+            {"type":"axis","origin":[72,0,0],"direction":[0,0,1]}
+        ]});
+        let token = json!({"document_id":"fixture","revision":"7"});
+        let capture = || Binding::capture(&selection, token.clone()).unwrap().encode();
+        assert_eq!(with_lang(Lang::Ru, capture), with_lang(Lang::En, capture));
+        with_lang(Lang::En, || {
+            assert_eq!(parallel_center(&selection).unwrap(), 72.0);
+            let count = parallel_center(&json!({"items":[]})).unwrap_err();
+            assert_eq!(count.field, "selection");
+            assert!(count.message.starts_with("Select exactly two axes"));
+            let stale = Binding::decode(&capture())
+                .unwrap()
+                .check_revision(&json!({"document_id":"fixture","revision":"8"}))
+                .unwrap_err();
+            assert_eq!(stale.field, "axis_binding");
+            assert!(stale.message.ends_with("Close the form and rebind."));
+        });
+    }
 
     #[test]
     fn center_uses_perpendicular_world_offset_not_origin_to_origin() {

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Headless external-user verification of axis binding."""
 import hashlib,json,math,os,subprocess,sys,tempfile,time
+from contextlib import ExitStack
+from pathlib import Path
+
+from check_host import has_reason, isolated_env
 
 def close(a,b,tol=1e-6): return abs(a-b)<=tol
 def dot(a,b): return sum(x*y for x,y in zip(a,b))
@@ -10,15 +14,17 @@ def col(m,j): return [m[i][j] for i in range(3)]
 def pos(m): return [m[i][3] for i in range(3)]
 
 def run(archive):
- archive=os.path.abspath(archive); root=os.path.dirname(os.path.dirname(archive)); outdir=os.path.join(root,'artifacts')
- check=json.loads(subprocess.check_output(['solidcraft-cli','plugin','check',archive,'--json']))
- approval=check['approval']; sha=hashlib.sha256(open(archive,'rb').read()).hexdigest()
- started=time.time(); report={'archive':archive,'approval':approval,'checks':[]}
- def ok(name,**data): report['checks'].append({'name':name,'ok':True,**data})
- with tempfile.TemporaryDirectory(prefix='gearlab-axis-') as td:
-  env=os.environ.copy(); env['SOLIDCRAFT_SETTINGS_DIR']=td+'/settings'
+ archive=os.path.abspath(archive); outdir=os.path.dirname(archive)
+ with tempfile.TemporaryDirectory(prefix='gearlab-axis-') as td, ExitStack() as cleanup:
+  env=isolated_env(Path(td))
+  check=json.loads(subprocess.check_output(
+   ['solidcraft-cli','--plugins-dir',td+'/plugins','plugin','check',archive,'--json'],env=env))
+  approval=check['approval']; sha=hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+  started=time.time(); report={'archive':archive,'approval':approval,'checks':[]}
+  def ok(name,**data): report['checks'].append({'name':name,'ok':True,**data})
   cmd=['solidcraft-cli','--plugins-dir',td+'/plugins','--keep-plugin-approvals','mcp','--headless','--structured','--allow-path',outdir,'--allow-path',td]
-  p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+  p=cleanup.enter_context(subprocess.Popen(
+   cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env))
   n=0
   def rpc(method,params={}):
    nonlocal n; n+=1
@@ -53,13 +59,14 @@ def run(archive):
   # Deliberately wrong center/layout must be rejected before mutation.
   bad=dict(stale,center_mm=71.0); before=ex('document.inspect',{'bodies':'names','timeline':'summary'})
   r=ex('plugin.run',{'path':pp,'approval':approval,'entry':'spur','params':bad},True)
-  assert r.get('isError') and 'выбранные оси' in str(r),str(r)[:500]
+  assert r.get('isError') and has_reason(str(r), ('the selected axes', 'выбранные оси')),str(r)[:500]
   after=ex('document.inspect',{'bodies':'names','timeline':'summary'})
   assert len(after.get('bodies',[]))==len(before.get('bodies',[])); ok('mismatched_center_rejected')
   # Any authored edit invalidates the captured opaque design token.
   ex('solid.cylinder',{'radius':1,'height':1,'base':[0,0,0],'body_name':'RevisionProbe'})
   r=ex('plugin.run',{'path':pp,'approval':approval,'entry':'spur','params':stale},True)
-  assert r.get('isError') and 'изменился после выбора осей' in str(r),str(r)[:500]
+  assert r.get('isError') and has_reason(
+   str(r), ('changed after the axes were selected', 'изменился после выбора осей')),str(r)[:500]
   assert all((b.get('name') if isinstance(b,dict) else b)!='Pinion' for b in ex('document.inspect',{'bodies':'names'})['bodies'])
   ok('stale_token_rejected')
   select(); params=bind()

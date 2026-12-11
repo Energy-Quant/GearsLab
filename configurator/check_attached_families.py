@@ -64,9 +64,12 @@ def check_one(archive, entry, stator_style=None):
                         return response["result"]
                 raise RuntimeError(f"SolidCraft stopped before answering {method}")
 
-            def cmd(command, **params):
-                r = rpc("tools/call", {"name": "execute", "arguments": {
+            def execute(command, **params):
+                return rpc("tools/call", {"name": "execute", "arguments": {
                     "command": command, "params": params, "verbose": False}})
+
+            def cmd(command, **params):
+                r = execute(command, **params)
                 assert not r.get("isError"), (command, r)
                 return r["structuredContent"]["result"]
 
@@ -80,6 +83,16 @@ def check_one(archive, entry, stator_style=None):
                 proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
                 proc.stdin.flush()
                 cmd("plugin.install", path=str(archive), approval=info["approval"], archive=sha)
+                if label == "spur":
+                    args = {"path": str(plugins / info["id"]), "approval": info["approval"]}
+                    empty = execute("plugin.run", **args, entry="capture-datums", params={})
+                    assert empty["isError"] and "required number of references" in str(empty), empty
+                    form = execute("plugin.run", **args, entry="new-cylindrical",
+                                   params={"build_mode": "attached"})
+                    # The headless host reports the requested form instead of opening a window.
+                    error = form["structuredContent"]["plugin_error"]
+                    assert error["kind"] == "interactive_required", form
+                    assert error["entry"] == f'{info["id"]}.en-spur', form
                 offset, direction, driven, ratio, bodies = CASES[entry]
                 if label == "hypoid":
                     offset = (0, -9, 0)
@@ -104,7 +117,9 @@ def check_one(archive, entry, stator_style=None):
                 cmd("component.activate", component=0)
                 cmd("select.set", items=picks)
                 token = invoke("capture-datums", {})
-                assert len(json.loads(token["attachment_binding"])["picks"]) == len(picks)
+                snapshot = json.loads(token["attachment_binding"])
+                assert len(snapshot["picks"]) == len(picks)
+                assert json.loads(token["attachment_revision"]) == snapshot["token"]
                 params = {**token, **options}
                 if entry == "cycloidal-draft":
                     assert stator_style in {"housing", "pins"}

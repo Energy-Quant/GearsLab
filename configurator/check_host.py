@@ -3,16 +3,34 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 
+def isolated_env(scratch):
+    return {
+        **os.environ,
+        "HOME": str(scratch),
+        "XDG_RUNTIME_DIR": str(scratch),
+        "SOLIDCRAFT_SETTINGS_DIR": str(scratch / "settings"),
+        "SOLIDCRAFT_CONTROL_DIR": str(scratch / "control"),
+        **{f"XDG_{key}_HOME": str(scratch / key.lower())
+           for key in ("DATA", "CACHE", "CONFIG", "STATE")},
+    }
+
+
+def has_reason(message, expected):
+    reasons = (expected,) if isinstance(expected, str) else expected
+    return any(reason in message for reason in reasons)
+
+
 def cli(*args, reject=None):
     proc = subprocess.run(["solidcraft-cli", *map(str, args)], capture_output=True, text=True)
     if reject:
-        assert proc.returncode != 0 and reject in proc.stderr, (args, proc.stderr)
+        assert proc.returncode != 0 and has_reason(proc.stderr, reject), (args, proc.stderr)
         return {"exit_code": proc.returncode, "error": proc.stderr.strip()}
     assert proc.returncode == 0, (args, proc.stderr)
     return json.loads(proc.stdout)
@@ -161,8 +179,8 @@ def check(archive, scratch):
         close(result["center_mm"], 90)
     rejected = {
         "incompatible_center": run({**fixed, "standard_module": "2.5"}, reject="2a/m"),
-        "undercut": run({"pinion_teeth": 12}, reject="подрезания"),
-        "missing_moment": run({"with_load": True}, reject="Допустимый диапазон"),
+        "undercut": run({"pinion_teeth": 12}, reject=("Risk of pinion undercut", "Риск подрезания")),
+        "missing_moment": run({"with_load": True}, reject=("Allowed range", "Допустимый диапазон")),
     }
     return {"package": archive.name, "sha256": sha, "approval": package["approval"],
             "default_preview": default, "fixed_center_preview": reduced, "custom_draft": alternate,
@@ -173,5 +191,7 @@ def check(archive, scratch):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="gearlab-configurator-") as tmp:
-        result = check(Path(sys.argv[1]).resolve(), Path(tmp))
+        scratch = Path(tmp)
+        os.environ.update(isolated_env(scratch))
+        result = check(Path(sys.argv[1]).resolve(), scratch)
         print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -2,7 +2,7 @@
 //! At a fixed wheel (radius, axial station), eliminate the drive angle:
 //! each admissible spatial azimuth gives an interval in the rotating wheel.
 use super::Layout;
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr};
 use std::f64::consts::{PI, TAU};
 
 const TABLE: usize = 96;
@@ -12,7 +12,10 @@ const SCAN: usize = 48;
 fn bad() -> Invalid {
     invalid(
         "axis_offset_mm",
-        "Не удаётся получить непрерывную впадину и вершину зуба гипоидного колеса. Измените смещение, угол линии или ширину венца.",
+        tr(
+            "Не удаётся получить непрерывную впадину и вершину зуба гипоидного колеса. Измените смещение, угол линии или ширину венца.",
+            "Cannot obtain a continuous root and tooth tip of the hypoid wheel. Change the offset, trace angle, or face width.",
+        ),
     )
 }
 
@@ -128,17 +131,22 @@ impl Hob {
         self.half[TABLE] * ((1.0 - x) * (1.0 + x)).sqrt() / (1.0 + self.nose_slope * x)
     }
 
-    fn at(&self, z: f64, r: f64, t: f64) -> Option<[f64; 2]> {
+    fn tool_coords(&self, z: f64, r: f64, t: f64) -> (f64, f64, f64, f64, f64) {
         let (s, c) = t.sin_cos();
         let wx = z * self.sin_s - r * c * self.cos_s;
         let wy = self.offset - r * s;
         let wz = z * self.cos_s + r * c * self.sin_s;
         let u = wz / self.cos_d;
+        let p = (wx.hypot(wy) - lerp(&self.shift, (u - self.u0) / (self.u1 - self.u0))).atan2(wz);
+        (wx, wy, wz, u, p)
+    }
+
+    fn at(&self, z: f64, r: f64, t: f64) -> Option<[f64; 2]> {
+        let (wx, wy, _, u, p) = self.tool_coords(z, r, t);
         if u < self.u0 - 1e-9 || u > self.u1 + 1e-9 || wx <= 0.0 {
             return None;
         }
         let f = (u - self.u0) / (self.u1 - self.u0);
-        let p = (wx.hypot(wy) - lerp(&self.shift, f)).atan2(wz);
         if p > self.cutting_tip {
             return None;
         }
@@ -197,7 +205,45 @@ impl Hob {
             previous = v.is_some();
         }
         if !bounds[0].is_finite() {
-            return Ok(None);
+            if self.offset == 0.0 {
+                return Ok(None);
+            }
+            // Near tangency the narrow nose branch can fit between angular scan nodes.
+            let miss = |t: f64| {
+                let (x, _, wz, u, p) = self.tool_coords(z, r, t);
+                ((p - self.cutting_tip) * wz.abs())
+                    .max((self.u0 - u) * self.cos_d)
+                    .max((u - self.u1) * self.cos_d)
+                    .max(-x)
+            };
+            let k = (0..=SCAN)
+                .min_by(|&i, &j| {
+                    miss(-limit + i as f64 * step).total_cmp(&miss(-limit + j as f64 * step))
+                })
+                .unwrap();
+            let left = -limit + k.saturating_sub(1) as f64 * step;
+            let right = -limit + (k + 1).min(SCAN) as f64 * step;
+            let (mut a, mut b) = (left, right);
+            for _ in 0..36 {
+                let x = (2. * a + b) / 3.;
+                let y = (a + 2. * b) / 3.;
+                if miss(x) <= miss(y) { b = y } else { a = x }
+            }
+            let t = (a + b) * 0.5;
+            let Some(v) = self.at(z, r, t) else { return Ok(None) };
+            update(t, v, &mut bounds, &mut where_best);
+            for boundary in [left, right] {
+                let (mut inside, mut outside) = (t, boundary);
+                for _ in 0..22 {
+                    let mid = (inside + outside) * 0.5;
+                    if let Some(v) = self.at(z, r, mid) {
+                        inside = mid;
+                        update(mid, v, &mut bounds, &mut where_best);
+                    } else {
+                        outside = mid;
+                    }
+                }
+            }
         }
         for side in 0..2 {
             let mut dt = step * 0.5;
@@ -217,6 +263,38 @@ impl Hob {
     }
 }
 
+const ROOT_BAND: usize = 3;
+const NOSE_STEPS: usize = 6;
+
+fn hypoid_radii(hob: &Hob, z: f64, root: f64, tip: f64) -> Result<Vec<f64>, Invalid> {
+    let step = (tip - root) / DEPTH as f64;
+    let at = |j: usize| root + (tip - root) * j as f64 / DEPTH as f64;
+    let anchor = at(ROOT_BAND);
+    if hob.bounds(z, anchor)?.is_none() {
+        return Err(bad());
+    }
+    let bottom = if hob.bounds(z, root)?.is_some() {
+        root
+    } else {
+        let (mut empty, mut swept) = (root, anchor);
+        for _ in 0..30 {
+            let r = (empty + swept) * 0.5;
+            if hob.bounds(z, r)?.is_some() { swept = r } else { empty = r }
+        }
+        // Avoid coincident seam vertices at zero backlash, inside the virtual tool nose allowance.
+        swept + (anchor - swept) * 1e-4
+    };
+    if anchor - bottom <= step * 1e-6 {
+        return Err(bad());
+    }
+    let mut radii: Vec<_> = (ROOT_BAND..=DEPTH).rev().map(at).collect();
+    radii.extend((0..NOSE_STEPS).rev().map(|i| {
+        let t = i as f64 / NOSE_STEPS as f64;
+        bottom + (anchor - bottom) * t * t
+    }));
+    Ok(radii)
+}
+
 pub(super) fn wheel_section(l: &Layout, u: f64, backlash: f64) -> Result<Vec<[f64; 2]>, Invalid> {
     let hob = Hob::new(l)?;
     let re = l.reference.outer_distance;
@@ -230,13 +308,21 @@ pub(super) fn wheel_section(l: &Layout, u: f64, backlash: f64) -> Result<Vec<[f6
     if root <= 0.0 || tip <= root {
         return Err(bad());
     }
-    let mut grooves = Vec::with_capacity(DEPTH + 1);
+    let radii = if hob.offset != 0.0 {
+        hypoid_radii(&hob, z, root, tip)?
+    } else {
+        (0..=DEPTH)
+            .rev()
+            .map(|j| root + (tip - root) * j as f64 / DEPTH as f64)
+            .collect()
+    };
+    let mut grooves = Vec::with_capacity(radii.len());
     let mut cut_ended = false;
-    for j in (0..=DEPTH).rev() {
-        let r = root + (tip - root) * j as f64 / DEPTH as f64;
+    for r in radii {
         let [mut lo, mut hi] = match hob.bounds(z, r)? {
             Some(v) if !cut_ended => v,
             Some(_) => return Err(bad()),
+            None if hob.offset != 0.0 => return Err(bad()),
             None => {
                 cut_ended = true;
                 // Below the tip sweep, continue the last cut as a relieved
@@ -267,8 +353,8 @@ pub(super) fn wheel_section(l: &Layout, u: f64, backlash: f64) -> Result<Vec<[f6
         for &(r, lo, _) in &grooves {
             add(r, lo);
         }
-        let &(_, lo, hi) = grooves.last().unwrap();
-        add(root, (lo + hi) / 2.0);
+        let &(floor, lo, hi) = grooves.last().unwrap();
+        add(floor, (lo + hi) / 2.0);
         for &(r, _, hi) in grooves.iter().rev() {
             add(r, hi);
         }
@@ -349,12 +435,13 @@ mod tests {
             let dw = l.reference.pitch_angle_deg[1].to_radians();
             let z = u * dw.cos();
             let section = wheel_section(&l, u, 0.15).unwrap();
+            let levels = (section.len() / l.spec.teeth[1] as usize - 4) / 2;
             let mut checked = 0;
-            for j in 1..DEPTH {
+            for j in 1..levels {
                 let [x, y] = section[j];
                 let r = x.hypot(y);
                 let lo = y.atan2(x) + h.pitch / 2.0;
-                let other = section[2 * DEPTH + 2 - j];
+                let other = section[2 * levels + 2 - j];
                 let hi = other[1].atan2(other[0]) + h.pitch / 2.0;
                 for k in 0..700 {
                     let t = -1.1 + 2.2 * (k as f64 + 0.37) / 700.0;
@@ -368,6 +455,81 @@ mod tests {
                 }
             }
             assert!(checked > 500);
+        }
+    }
+
+    #[test]
+    fn high_offset_root_follows_resolved_cutter_nose() {
+        use super::super::{hypoid_blank, section_distances};
+
+        let l = Layout::solve(&json!({"family":"hypoid","pinion_teeth":24,"wheel_teeth":96,
+            "outer_module_mm":2,"shaft_angle_deg":90,"face_width_mm":30,"trace_angle_deg":25,
+            "trace_radius_mm":95,"pressure_angle_deg":20,"axis_offset_mm":22,"backlash_mm":0.15}))
+        .unwrap();
+        let h = Hob::new(&l).unwrap();
+        let blank = hypoid_blank(&l, 1).unwrap();
+        let stations = section_distances(&l, 1, &blank).unwrap();
+        let re = l.reference.outer_distance;
+        let m = l.spec.outer_module;
+        let dw = l.reference.pitch_angle_deg[1].to_radians();
+        let teeth = l.spec.teeth[1] as usize;
+        let mut stable_per_tooth = None;
+        for backlash in [0.0, 0.15] {
+            for &u in &stations {
+                let z = u * dw.cos();
+                let delta_r = (u * dw.sin()).hypot(l.screw_offsets()[1]) - u * dw.sin();
+                let radius = |height: f64| z * (dw + (height / re).atan()).tan() + delta_r;
+                let nominal_root = radius(-1.25 * m);
+                let tip = radius(m);
+                let radii = hypoid_radii(&h, z, nominal_root, tip).unwrap();
+                let bottom = radii.last().copied().unwrap();
+                assert!(bottom > nominal_root, "fixture bottom did not move inside the nose allowance at {u}");
+                assert!(h.bounds(z, nominal_root).unwrap().is_none(), "nominal bottom is cut at {u}");
+                assert!(h.bounds(z, bottom).unwrap().is_some(), "resolved bottom is not cut at {u}");
+
+                let section = wheel_section(&l, u, backlash).unwrap();
+                assert_eq!(section.len() % teeth, 0);
+                let per_tooth = section.len() / teeth;
+                assert_eq!(per_tooth, 2 * radii.len() + 2);
+                if let Some(previous) = stable_per_tooth {
+                    assert_eq!(per_tooth, previous, "tooth closure reindexed at {u}");
+                } else {
+                    stable_per_tooth = Some(per_tooth);
+                }
+                let n = radii.len();
+                let floor = section[n];
+                assert!((floor[0].hypot(floor[1]) - bottom).abs() < 1e-9);
+                assert!(floor[0].hypot(floor[1]) > nominal_root);
+
+                let inset = backlash / (4.0 * re * dw.sin());
+                for position in 0..=DEPTH - ROOT_BAND {
+                    assert!(DEPTH - position >= ROOT_BAND);
+                    let r = radii[position];
+                    let expected = h.bounds(z, r).unwrap().unwrap();
+                    let [x, y] = section[position];
+                    let lo = y.atan2(x) + h.pitch / 2.0 + inset;
+                    let other = section[2 * n - position];
+                    let hi = other[1].atan2(other[0]) + h.pitch / 2.0 - inset;
+                    assert!((lo - expected[0]).abs() < 1e-9, "lower mismatch at station {u}, level {position}");
+                    assert!((hi - expected[1]).abs() < 1e-9, "upper mismatch at station {u}, level {position}");
+                }
+
+                let angle = |point: [f64; 2]| point[1].atan2(point[0]);
+                let bottom_lo = angle(section[n - 1]);
+                let bottom_hi = angle(section[n + 1]);
+                assert!(bottom_lo < bottom_hi, "bottom boundaries coincide at {u}, backlash {backlash}");
+                let above_lo = angle(section[n - 2]);
+                let above_hi = angle(section[n + 2]);
+                assert!(above_lo < bottom_lo, "lower nose boundary does not open at {u}, backlash {backlash}");
+                assert!(above_hi > bottom_hi, "upper nose boundary does not open at {u}, backlash {backlash}");
+                if backlash == 0.0 {
+                    assert!(
+                        bottom_hi - bottom_lo < 0.01 * h.pitch,
+                        "zero-backlash bottom width {} at {u}",
+                        bottom_hi - bottom_lo
+                    );
+                }
+            }
         }
     }
 }

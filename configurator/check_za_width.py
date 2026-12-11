@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 from check_epicyclic import install
-from check_host import cli
+from check_host import cli, has_reason, isolated_env
 
 
 def close(x, y, tol=1e-6):
@@ -91,16 +91,18 @@ def check(archive, scratch):
                                           "entry": "worm-family", "preview": preview, "params": params})]
         return subprocess.run(args, capture_output=True, text=True, check=False)
 
-    for params, needle in [
-        ({"worm_length_mm": 5}, "длина нарезки"),
-        ({"worm_length_mm": 40, "wheel_face_width_mm": 38, "wheel_blank_width_mm": 40}, "огибающ"),
-        ({"wheel_face_width_mm": 20, "wheel_blank_width_mm": 19}, "заготовки"),
+    for params, reasons in [
+        ({"worm_length_mm": 5}, ("cutting length", "длина нарезки")),
+        ({"worm_length_mm": 40, "wheel_face_width_mm": 38, "wheel_blank_width_mm": 40},
+         ("envelope yields no smooth working branch", "огибающая не даёт гладкой рабочей ветви")),
+        ({"wheel_face_width_mm": 20, "wheel_blank_width_mm": 19}, ("Blank width", "Ширина заготовки")),
     ]:
         errors = []
         for preview in (True, False):
             dest = scratch / "rejected.sc"
             failure = run(params, preview, dest)
-            assert failure.returncode and needle in failure.stderr and not dest.exists(), failure.stderr
+            assert failure.returncode != 0 and has_reason(failure.stderr, reasons), failure.stderr
+            assert not dest.exists(), dest
             errors.append(failure.stderr.strip())
         assert errors[0] == errors[1], errors
         print("rejected:", errors[0], flush=True)
@@ -133,8 +135,5 @@ def check(archive, scratch):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="gearlab-za-width-") as tmp:
         root = Path(tmp)
-        home = root / "home"
-        home.mkdir()
-        os.environ.update(HOME=str(home), XDG_DATA_HOME=str(home / "data"),
-                          XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"))
+        os.environ.update(isolated_env(root))
         check(Path(sys.argv[1]).resolve(), root)

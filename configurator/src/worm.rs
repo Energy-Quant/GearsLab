@@ -1,5 +1,5 @@
 //! Reference dimensions of a right-angle cylindrical worm pair in the axial module system.
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr};
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,27 +48,36 @@ pub(super) fn solve(spec: Input) -> Result<Reference, Invalid> {
     if spec.starts == 0 {
         return Err(invalid(
             "starts",
-            "Число заходов должно быть положительным.",
+            tr(
+                "Число заходов должно быть положительным.",
+                "The number of starts must be positive.",
+            ),
         ));
     }
     if !(12..=200).contains(&spec.wheel_teeth) {
-        return Err(invalid("wheel_teeth", "Допустимо 12–200 зубьев."));
+        return Err(invalid("wheel_teeth", tr("Допустимо 12–200 зубьев.", "Allowed: 12–200 teeth.")));
     }
     let m = spec.axial_module;
     if !(1.0..=10.0).contains(&m) {
-        return Err(invalid("axial_module_mm", "Допустимо 1–10 мм."));
+        return Err(invalid("axial_module_mm", tr("Допустимо 1–10 мм.", "Allowed: 1–10 mm.")));
     }
     let d1 = spec.worm_ref_diameter;
     if !(1.0..=500.0).contains(&d1) {
         return Err(invalid(
             "worm_reference_diameter_mm",
-            "Допустимый делительный диаметр червяка: 1–500 мм.",
+            tr(
+                "Допустимый делительный диаметр червяка: 1–500 мм.",
+                "Allowed worm reference diameter: 1–500 mm.",
+            ),
         ));
     }
     if !(14.5..=25.0).contains(&spec.axial_pressure_angle_deg) {
         return Err(invalid(
             "axial_pressure_angle_deg",
-            "Допустимый осевой угол профиля: 14,5–25°.",
+            tr(
+                "Допустимый осевой угол профиля: 14,5–25°.",
+                "Allowed axial profile angle: 14.5–25°.",
+            ),
         ));
     }
 
@@ -92,7 +101,10 @@ pub(super) fn solve(spec: Input) -> Result<Reference, Invalid> {
     if root[0] <= 0.0 {
         return Err(invalid(
             "worm_reference_diameter_mm",
-            "Диаметр должен обеспечивать положительный диаметр впадин выбранной системы.",
+            tr(
+                "Диаметр должен обеспечивать положительный диаметр впадин выбранной системы.",
+                "The diameter must give a positive root diameter for the selected system.",
+            ),
         ));
     }
     Ok(Reference {

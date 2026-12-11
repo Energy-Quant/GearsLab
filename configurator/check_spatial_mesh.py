@@ -14,7 +14,7 @@ def step(command, **params):
     return {"command": command, "params": params}
 
 
-def check(model, output, intervals=12):
+def check(model, output, intervals=12, budget=45):
     with zipfile.ZipFile(model) as z:
         report = json.loads(z.read("plugins/gearlab-configurator/data.json"))
     if "input" not in report:
@@ -37,13 +37,15 @@ def check(model, output, intervals=12):
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     data = {"model": model.name, "sha256": digest,
             "host": subprocess.check_output(["solidcraft-cli", "--version"], text=True).strip(),
-            "gear_ratio": ratio, "distance_limit_mm": limit, "rows": [], "passed": False}
+            "gear_ratio": ratio, "distance_limit_mm": limit, "interference_budget_s": budget,
+            "rows": [], "passed": False}
     with tempfile.TemporaryDirectory(prefix="gearlab-mesh-probe-") as home:
         env = {**os.environ, "HOME": home, "SOLIDCRAFT_SETTINGS_DIR": home,
                **{f"XDG_{k}_HOME": home for k in ("DATA", "CACHE", "CONFIG", "STATE")}}
         def call(steps):
             p = subprocess.run(["solidcraft-cli", "run", "-", "--in", model, "--results"],
-                               input=json.dumps(steps), text=True, capture_output=True, env=env, timeout=420)
+                               input=json.dumps(steps), text=True, capture_output=True, env=env,
+                               timeout=max(420, 2 * budget + 120))
             if p.returncode:
                 raise RuntimeError(p.stderr[:3000])
             return json.loads(p.stdout)
@@ -57,13 +59,13 @@ def check(model, output, intervals=12):
                 a = 360/n*j/intervals
                 _, link, inter, gap = call([
                     step("joint.drive", joint=driver, value=a), step("joint.list"),
-                    step("inspect.interference", **pair, budget_s=45),
+                    step("inspect.interference", **pair, budget_s=budget),
                     step("inspect.clearance", **pair, clearance=max(2.,limit), nearest=1,
                          min_volume=1e-8, tolerance=1e-6)])
                 coords = {v["name"]: v["values"][0]["value"] for v in link["joints"]}
                 assert not link["errors"] and not link["conflicts"]
                 assert abs(coords[driver]-a)<1e-7 and abs(coords["Wheel shaft"]-ratio*a)<1e-7, coords
-                assert inter["pairs_candidate"] == 1 and inter["pairs_not_checked"] == 0
+                assert inter["pairs_candidate"] == 1 and inter["pairs_not_checked"] == 0, inter
                 assert not (inter["budget_exceeded"] or inter["truncated"] or inter["unchecked"])
                 assert gap["pairs_checked"] == 1 and not (gap["unchecked"] or gap["truncated"])
                 distance = gap["nearest"][body][0]["distance_mm"]
@@ -117,7 +119,8 @@ if __name__ == "__main__":
     p.add_argument("model", type=Path)
     p.add_argument("report", type=Path)
     p.add_argument("--intervals", type=int, default=12)
+    p.add_argument("--budget", type=int, default=45, help="Seconds allowed for the nominal interference check per pose.")
     args = p.parse_args()
-    if args.report.exists() or not 2 <= args.intervals <= 360:
-        p.error("use a new report path and 2..360 sampling intervals")
-    check(args.model.resolve(strict=True), args.report, args.intervals)
+    if args.report.exists() or not 2 <= args.intervals <= 360 or not 1 <= args.budget <= 600:
+        p.error("use a new report path, 2..360 sampling intervals and a budget of 1..600 seconds")
+    check(args.model.resolve(strict=True), args.report, args.intervals, args.budget)

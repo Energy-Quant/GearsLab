@@ -1,0 +1,70 @@
+{
+  "name": "gearlab-settings",
+  "effect": "edit",
+  "dialog_hook": true,
+  "slots": [
+    {"kind": "menu", "name": ["Настройки и справка", "Settings and help"]}
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "x-solidcraft-field-order": "declared",
+    "x-solidcraft-preview": false,
+    "description": [
+      "Выберите язык GearLab или откройте нужную тему справки.",
+      "Choose the GearLab language or browse a help topic."
+    ],
+    "properties": {
+      "language": {
+        "type": "string",
+        "title": ["Язык", "Language"],
+        "oneOf": [
+          {"const": "system", "title": ["Системный", "System"]},
+          {"const": "ru", "title": "Русский"},
+          {"const": "en", "title": "English"}
+        ],
+        "description": [
+          "Примените, чтобы сохранить язык для себя. В системном режиме без сведений от помощника используется английский.",
+          "Apply to save your language. System uses English when the locale helper has supplied no locale."
+        ]
+      },
+      "help_topic": {
+        "type": "string",
+        "title": ["Тема справки", "Help topic"],
+        "default": "overview",
+        "oneOf": [
+          {"const": "overview", "title": ["Начало работы", "Getting started"]},
+          {"const": "cylindrical", "title": ["Цилиндрическая", "Cylindrical"]},
+          {"const": "bevel", "title": ["Коническая и гипоидная", "Bevel and hypoid"]},
+          {"const": "worm", "title": ["Червячная", "Worm"]},
+          {"const": "planetary", "title": ["Планетарная", "Planetary"]},
+          {"const": "cycloidal", "title": ["Циклоидная", "Cycloidal"]},
+          {"const": "rack", "title": ["Реечная", "Rack and pinion"]},
+          {"const": "axes", "title": ["По осям модели", "From model axes"]},
+          {"const": "playback", "title": ["Движение", "Playback"]},
+          {"const": "bindings", "title": ["Выбор баз", "Picking references"]}
+        ],
+        "description": [
+          "Выберите тему, чтобы получить шаги, пример и подсказку при ошибке.",
+          "Choose a topic for steps, a worked example and a remedy."
+        ]
+      },
+      "help_text": {
+        "type": "string",
+        "title": ["Справка", "Help"],
+        "x-solidcraft-enabled-when": {"any": []},
+        "description": [
+          "Справка обновляется при выборе темы. Для чтения нажимать «Применить» не нужно.",
+          "Help follows the selected topic. You can read it before applying settings."
+        ]
+      },
+      "system_locale": {
+        "type": "string",
+        "title": ["Системная локаль", "System locale"],
+        "maxLength": 64,
+        "x-solidcraft-enabled-when": {"any": []}
+      }
+    },
+    "x-solidcraft-icon": "icons/reference.svg"
+  }
+}

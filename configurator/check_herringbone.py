@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 import time
 import zipfile
 
-from check_host import cli, close
+from check_host import cli, close, has_reason, isolated_env
 from check_mate import run, step
 
 
@@ -162,7 +163,8 @@ def check(archive, scratch):
     assert mixed["ok"] is True
     close(mixed["center_mm"], 72.0)
     negative = results[10]["result"]
-    assert negative["ok"] is False and "не параллельны" in negative["reason"]
+    assert negative["ok"] is False
+    assert has_reason(negative["reason"], ("not parallel", "не параллельны")), negative
     refusal = axis_run["error"]["error"]
     assert "interactive_required" in refusal and "app form" in refusal, refusal
 
@@ -197,5 +199,7 @@ def check(archive, scratch):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="gearlab-herringbone-") as tmp:
-        result = check(Path(sys.argv[1]).resolve(), Path(tmp))
+        scratch = Path(tmp)
+        os.environ.update(isolated_env(scratch))
+        result = check(Path(sys.argv[1]).resolve(), scratch)
         print(json.dumps(result, ensure_ascii=False, indent=2))
