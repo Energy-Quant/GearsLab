@@ -34,6 +34,30 @@ pub fn invalid(field: &'static str, message: impl Into<String>) -> Invalid {
     }
 }
 
+pub(crate) fn is_en() -> bool {
+    matches!(crate::i18n::current(), crate::i18n::Lang::En)
+}
+
+pub(crate) fn tr(ru: &'static str, en: &'static str) -> &'static str {
+    if is_en() { en } else { ru }
+}
+
+macro_rules! trf {
+    ($ru:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::spur::is_en() {
+            format!($en $(, $arg)*)
+        } else {
+            format!($ru $(, $arg)*)
+        }
+    };
+}
+pub(crate) use trf;
+
+#[cfg(test)]
+pub(crate) fn with_lang<T>(lang: crate::i18n::Lang, f: impl FnOnce() -> T) -> T {
+    crate::i18n::with_test_lang(lang, f)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Gear {
     pub z: u32,
@@ -76,6 +100,71 @@ fn pick_teeth(input: Input) -> Result<(u32, u32), Invalid> {
     pick_teeth_on(input, input.module, |a, b| solve_teeth(input, a, b))
 }
 
+pub(crate) fn center_tooth_sum(mm: f64, module_t: f64) -> Result<u32, Invalid> {
+    let sum = (2.0 * mm / module_t).round();
+    let possible_mm = module_t * sum / 2.0;
+    if (possible_mm - mm).abs() > 1e-6 {
+        return Err(invalid(
+            "center_mm",
+            trf!(
+                "При этом торцовом модуле 2a/mₜ должно быть целым. Ближайшее расстояние по сумме зубьев: {possible_mm:.8} мм; оно не применено.",
+                "With this transverse module 2a/mₜ must be an integer. Nearest distance from the tooth sum: {possible_mm:.8} mm; it was not applied."
+            ),
+        ));
+    }
+    if !(2 * MIN_TEETH..=2 * MAX_TEETH).contains(&(sum as u32)) {
+        return Err(invalid(
+            "center_mm",
+            tr(
+                "Подбор требует от 12 до 100 зубьев на каждом колесе. Измените модуль.",
+                "Selection needs 12 to 100 teeth on each gear. Change the module.",
+            ),
+        ));
+    }
+    Ok(sum as u32)
+}
+
+pub(crate) fn ratio_error_pct(actual: f64, target: f64) -> f64 {
+    100.0 * (actual / target - 1.0).abs()
+}
+
+pub(crate) fn within_ratio_tolerance(actual: f64, target: f64, tolerance_pct: f64) -> bool {
+    if tolerance_pct == 0.0 {
+        return actual == target;
+    }
+    ratio_error_pct(actual, target) <= tolerance_pct + 1e-9
+}
+
+/// Walk outwards from the target on both sides. For fixed z1 + z2,
+/// z2/z1 decreases with z1, so a full scan and sort are unnecessary.
+pub(crate) fn ratio_candidates(sum: u32, target: f64) -> impl Iterator<Item = (u32, u32, f64)> {
+    let min = MIN_TEETH.max(sum.saturating_sub(MAX_TEETH));
+    let max = MAX_TEETH.min(sum / 2);
+    let mut lower = (f64::from(sum) / (1.0 + target)).floor() as u32;
+    let mut upper = lower.saturating_add(1).max(min);
+    lower = lower.min(max);
+    let candidate = move |z1: u32| (z1, sum - z1, f64::from(sum - z1) / f64::from(z1));
+    std::iter::from_fn(move || {
+        let a = (lower >= min).then(|| candidate(lower));
+        let b = (upper <= max).then(|| candidate(upper));
+        match (a, b) {
+            (None, None) => None,
+            (Some(a), Some(b)) if (b.2 - target).abs() < (a.2 - target).abs() => {
+                upper += 1;
+                Some(b)
+            }
+            (Some(a), _) => {
+                lower -= 1;
+                Some(a)
+            }
+            (_, Some(b)) => {
+                upper += 1;
+                Some(b)
+            }
+        }
+    })
+}
+
 pub(crate) fn pick_teeth_on(
     input: Input,
     transverse_module: f64,
@@ -85,12 +174,21 @@ pub(crate) fn pick_teeth_on(
     match input.layout {
         Layout::Teeth(z1, z2) => {
             if !valid(z1) {
-                return Err(invalid("pinion_teeth", "Допустимо от 12 до 100 зубьев."));
+                return Err(invalid(
+                    "pinion_teeth",
+                    tr(
+                        "Допустимо от 12 до 100 зубьев.",
+                        "Between 12 and 100 teeth allowed.",
+                    ),
+                ));
             }
             if !valid(z2) || z2 < z1 {
                 return Err(invalid(
                     "wheel_teeth",
-                    "От 12 до 100 зубьев, не меньше числа зубьев шестерни.",
+                    tr(
+                        "От 12 до 100 зубьев, не меньше числа зубьев шестерни.",
+                        "Between 12 and 100 teeth, not less than the pinion tooth count.",
+                    ),
                 ));
             }
             Ok((z1, z2))
@@ -100,52 +198,34 @@ pub(crate) fn pick_teeth_on(
             ratio,
             error_pct,
         } => {
-            let module = transverse_module;
-            let sum = (2.0 * mm / module).round();
-            let possible_mm = module * sum / 2.0;
-            if (possible_mm - mm).abs() > 1e-6 {
-                return Err(invalid(
-                    "center_mm",
-                    format!(
-                        "При этом торцовом модуле 2a/mₜ должно быть целым. Ближайшее расстояние по сумме зубьев: {possible_mm:.8} мм; оно не применено."
-                    ),
-                ));
-            }
-            let sum = sum as u32;
-            let mut candidates: Vec<_> = (MIN_TEETH..=MAX_TEETH)
-                .filter_map(|z1| {
-                    let z2 = sum.checked_sub(z1)?;
-                    (z2 >= z1 && valid(z2)).then(|| (z1, z2, f64::from(z2) / f64::from(z1)))
-                })
-                .collect();
-            candidates.sort_by(|a, b| (a.2 - ratio).abs().total_cmp(&(b.2 - ratio).abs()));
-            let relative_error = |actual: f64| 100.0 * (actual / ratio - 1.0).abs();
-            let Some(&(z1, z2, actual)) = candidates.first() else {
-                return Err(invalid(
-                    "center_mm",
-                    "Подбор требует от 12 до 100 зубьев на каждом колесе. Измените модуль или расстояние.",
-                ));
-            };
-            let error = relative_error(actual);
-            if error > error_pct + 1e-9 {
+            let sum = center_tooth_sum(mm, transverse_module)?;
+            let mut candidates = ratio_candidates(sum, ratio).peekable();
+            let &(z1, z2, actual) = candidates.peek().expect("supported sum has a tooth pair");
+            if !within_ratio_tolerance(actual, ratio, error_pct) {
+                let error = ratio_error_pct(actual, ratio);
                 return Err(invalid(
                     "ratio_tolerance_pct",
-                    format!(
-                        "Ближайшая пара {z1}/{z2}: i={actual:.5}, отклонение {error:.3} %. Увеличьте допуск отношения или измените модуль."
+                    trf!(
+                        "Ближайшее отношение по числам зубьев {z1}/{z2}: i={actual:.5}, отклонение {error:.3} %. Геометрия этой пары не проверена.",
+                        "Closest ratio by tooth count, {z1}/{z2}: i={actual:.5}, deviation {error:.3}%. Geometry for this pair has not been checked."
                     ),
                 ));
             }
-            for (a, b, _) in candidates
-                .into_iter()
-                .take_while(|c| relative_error(c.2) <= error_pct + 1e-9)
+            let mut first_error = None;
+            for (a, b, _) in
+                candidates.take_while(|c| within_ratio_tolerance(c.2, ratio, error_pct))
             {
-                if check(a, b).is_ok() {
-                    return Ok((a, b));
+                match check(a, b) {
+                    Ok(_) => return Ok((a, b)),
+                    Err(err) => {
+                        first_error.get_or_insert((a, b, err));
+                    }
                 }
             }
+            let (a, b, err) = first_error.expect("at least the closest pair was checked");
             Err(invalid(
-                "profile",
-                "В пределах заданного отношения нет пары с допустимой геометрией. Измените профиль, модуль или допуск отношения.",
+                err.field,
+                trf!("Пара {a}/{b}: {}", "Tooth pair {a}/{b}: {}", err.message),
             ))
         }
     }
@@ -155,7 +235,10 @@ pub fn solve(input: Input) -> Result<Solved, Invalid> {
     if input.backlash > 0.2 * input.module {
         return Err(invalid(
             "backlash_mm",
-            "Для эскизной модели боковой зазор ограничен 0,2 модуля.",
+            tr(
+                "Для эскизной модели боковой зазор ограничен 0,2 модуля.",
+                "In the sketch model, backlash is limited to 0.2 of the module.",
+            ),
         ));
     }
     let (z1, z2) = pick_teeth(input)?;
@@ -200,7 +283,10 @@ pub(crate) fn solve_transverse(
     if f64::from(z1) * alpha.sin().powi(2) < 2.0 * input.addendum * input.module / module_t {
         return Err(invalid(
             "profile",
-            "Риск подрезания шестерни без смещения: увеличьте число зубьев или угол, либо уменьшите высоту головки.",
+            tr(
+                "Риск подрезания шестерни без смещения: увеличьте число зубьев или угол, либо уменьшите высоту головки.",
+                "Risk of pinion undercut without profile shift: increase the tooth count or the angle, or reduce the addendum.",
+            ),
         ));
     }
     if [pinion, wheel]
@@ -209,7 +295,10 @@ pub(crate) fn solve_transverse(
     {
         return Err(invalid(
             "profile",
-            "Заострение вершины: уменьшите высоту головки, угол или боковой зазор.",
+            tr(
+                "Заострение вершины: уменьшите высоту головки, угол или боковой зазор.",
+                "Pointed tooth tip: reduce the addendum, the angle, or the backlash.",
+            ),
         ));
     }
     let center = pinion.pitch + wheel.pitch;
@@ -222,14 +311,20 @@ pub(crate) fn solve_transverse(
     {
         return Err(invalid(
             "profile",
-            "Расчётная линия контакта выходит за эвольвенту. Уменьшите высоту головки или измените угол/числа зубьев.",
+            tr(
+                "Расчётная линия контакта выходит за эвольвенту. Уменьшите высоту головки или измените угол/числа зубьев.",
+                "The computed line of contact leaves the involute. Reduce the addendum or change the angle/tooth counts.",
+            ),
         ));
     }
     let contact_ratio = (tip1 + tip2 - common) / (PI * module_t * alpha.cos());
     if contact_ratio <= 0.0 || contact_ratio + overlap < 1.0 {
         return Err(invalid(
             "profile",
-            "Перекрытие меньше 1: есть фаза без контакта. Измените профиль или числа зубьев.",
+            tr(
+                "Перекрытие меньше 1: есть фаза без контакта. Измените профиль или числа зубьев.",
+                "Contact ratio below 1: there is a phase without contact. Change the profile or the tooth counts.",
+            ),
         ));
     }
     let forces = input.torque.map(|torque| {
@@ -374,5 +469,49 @@ mod tests {
         };
         let result = solve(data).unwrap();
         assert_eq!((result.pinion.z, result.wheel.z), (18, 34));
+    }
+
+    #[test]
+    fn preserves_first_failed_pair_and_original_field() {
+        with_lang(crate::i18n::Lang::En, || {
+            let data = Input {
+                layout: Layout::FixedCenter {
+                    mm: 52.0,
+                    ratio: 1.98,
+                    error_pct: 5.0,
+                },
+                ..example()
+            };
+            let mut tried = Vec::new();
+            let err = pick_teeth_on(data, data.module, |a, b| {
+                tried.push((a, b));
+                Err(if a == 17 {
+                    invalid("width_mm", "Width check failed.")
+                } else {
+                    invalid("profile", "Profile check failed.")
+                })
+            })
+            .unwrap_err();
+            assert_eq!(tried, [(17, 35), (18, 34)]);
+            assert_eq!(err.field, "width_mm");
+            assert_eq!(err.message, "Tooth pair 17/35: Width check failed.");
+        });
+    }
+
+    #[test]
+    fn ratio_order_matches_exhaustive_integer_tooth_search() {
+        for sum in 2 * MIN_TEETH..=2 * MAX_TEETH {
+            for target in [1.0, 1.94, 2.0, 2.5, 5.0, 8.0, 25.0 / 17.0] {
+                let mut expected = Vec::new();
+                for z1 in MIN_TEETH..=MAX_TEETH.min(sum / 2) {
+                    let z2 = sum - z1;
+                    if z2 <= MAX_TEETH {
+                        expected.push((z1, z2, f64::from(z2) / f64::from(z1)));
+                    }
+                }
+                expected.sort_by(|a, b| (a.2 - target).abs().total_cmp(&(b.2 - target).abs()));
+                assert!(ratio_candidates(sum, target).eq(expected));
+            }
+        }
     }
 }

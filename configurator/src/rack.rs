@@ -1,5 +1,5 @@
 //! Straight rack and involute pinion: analytical draft, native solids and rack-pinion kinematics.
-use crate::spur::{Gear, Invalid, invalid};
+use crate::spur::{Gear, Invalid, invalid, tr, trf};
 use crate::tooth_catalog::module_and_profile;
 use crate::{PluginError, Progress, field, host, outline, preview, reference};
 use serde_json::{Value, json};
@@ -45,14 +45,22 @@ impl Rack {
             v.get(key)
                 .map_or(Some(default), Value::as_f64)
                 .filter(|x| (min..=max).contains(x))
-                .ok_or_else(|| invalid(key, format!("Допустимый диапазон: {min}–{max}.")))
+                .ok_or_else(|| {
+                    invalid(
+                        key,
+                        trf!("Допустимый диапазон: {min}–{max}.", "Allowed range: {min}–{max}."),
+                    )
+                })
         };
         let whole = |key: &'static str, default: f64, min: f64, max: f64| {
             let x = number(key, default, min, max)?;
             if x.fract() == 0.0 {
                 Ok(x as u32)
             } else {
-                Err(invalid(key, "Введите целое число зубьев."))
+                Err(invalid(
+                    key,
+                    tr("Введите целое число зубьев.", "Enter a whole number of teeth."),
+                ))
             }
         };
         let (m, angle_deg, ha, c) = module_and_profile(v)?;
@@ -62,8 +70,9 @@ impl Rack {
         if f64::from(z) * alpha.sin().powi(2) < 2.0 * ha {
             return Err(invalid(
                 "pinion_teeth",
-                format!(
+                trf!(
                     "Подрезание шестерни без смещения: нужно не меньше {} зубьев при этом угле и высоте головки.",
+                    "Pinion undercut without profile shift: needs at least {} teeth at this angle and addendum.",
                     (2.0 * ha / alpha.sin().powi(2)).ceil()
                 ),
             ));
@@ -74,7 +83,15 @@ impl Rack {
         let back = match number("rack_back_mm", 0.0, 0.0, 200.0)? {
             0.0 => 2.5 * m,
             b if b >= 1.0 => b,
-            _ => return Err(invalid("rack_back_mm", "Оставьте 0 (авто 2,5·m) или задайте от 1 мм.")),
+            _ => {
+                return Err(invalid(
+                    "rack_back_mm",
+                    tr(
+                        "Оставьте 0 (авто 2,5·m) или задайте от 1 мм.",
+                        "Leave 0 (auto 2.5·m) or enter at least 1 mm.",
+                    ),
+                ));
+            }
         };
         let r = 0.5 * m * f64::from(z);
         let pinion = Gear {
@@ -86,13 +103,23 @@ impl Rack {
             half_tooth: PI / (2.0 * f64::from(z)),
         };
         if pinion.half_angle(pinion.tip, alpha) <= 0.0 {
-            return Err(invalid("profile", "Заострение вершины зуба шестерни: уменьшите высоту головки или угол."));
+            return Err(invalid(
+                "profile",
+                tr(
+                    "Заострение вершины зуба шестерни: уменьшите высоту головки или угол.",
+                    "Pinion tooth tip is pointed: reduce the addendum or the angle.",
+                ),
+            ));
         }
         let bore = number("bore_mm", 0.0, 0.0, 1000.0)?;
         if bore > 0.0 && 0.5 * bore > pinion.root - m {
             return Err(invalid(
                 "bore_mm",
-                format!("Отверстие не больше {:.3} мм: под впадиной нужен обод не тоньше модуля.", 2.0 * (pinion.root - m)),
+                trf!(
+                    "Отверстие не больше {:.3} мм: под впадиной нужен обод не тоньше модуля.",
+                    "Bore no larger than {:.3} mm: a rim no thinner than the module is needed under the root.",
+                    2.0 * (pinion.root - m)
+                ),
             ));
         }
         let p = PI * m;
@@ -100,10 +127,22 @@ impl Rack {
         let tip_half = 0.5 * thickness - ha * m * alpha.tan();
         let root_half = 0.5 * thickness + (ha + c) * m * alpha.tan();
         if tip_half < 0.05 * m {
-            return Err(invalid("backlash_mm", "Вершина зуба рейки заостряется: уменьшите зазор, угол или высоту головки."));
+            return Err(invalid(
+                "backlash_mm",
+                tr(
+                    "Вершина зуба рейки заостряется: уменьшите зазор, угол или высоту головки.",
+                    "The rack tooth tip becomes pointed: reduce the backlash, angle, or addendum.",
+                ),
+            ));
         }
         if p - 2.0 * root_half < 0.05 * m {
-            return Err(invalid("clearance_coeff", "Впадина рейки смыкается у корня: уменьшите угол или радиальный зазор."));
+            return Err(invalid(
+                "clearance_coeff",
+                tr(
+                    "Впадина рейки смыкается у корня: уменьшите угол или радиальный зазор.",
+                    "The rack root closes up: reduce the angle or the clearance.",
+                ),
+            ));
         }
         let x0 = -f64::from(teeth / 2) * p;
         let x1 = x0 + f64::from(teeth) * p;
@@ -113,7 +152,11 @@ impl Rack {
         if stroke[1] - stroke[0] < p {
             return Err(invalid(
                 "rack_teeth",
-                format!("Рейка слишком коротка для хода: нужно не меньше {} зубьев.", ((2.0 * reach + p) / p).ceil()),
+                trf!(
+                    "Рейка слишком коротка для хода: нужно не меньше {} зубьев.",
+                    "The rack is too short for the stroke: at least {} teeth are needed.",
+                    ((2.0 * reach + p) / p).ceil()
+                ),
             ));
         }
         let contact_ratio = ((pinion.tip.powi(2) - pinion.base.powi(2)).sqrt() - r * alpha.sin()
@@ -219,9 +262,14 @@ impl Rack {
     fn summary(&self) -> (String, String) {
         let [lo, hi] = self.stroke;
         (
-            format!("z={} · m={} · рейка {} зубьев", self.pinion.z, self.module, self.teeth),
-            format!(
+            trf!(
+                "z={} · m={} · рейка {} зубьев",
+                "z={} · m={} · {} rack teeth",
+                self.pinion.z, self.module, self.teeth
+            ),
+            trf!(
                 "d={:.3} мм; оборот = {:.3} мм хода; εα={:.3}. Ось шестерни Z, рейка ходит по X, делительная прямая на {:.3} мм от оси. Рабочий ход {lo:.2} … {hi:.2} мм.",
+                "d={:.3} mm; one turn = {:.3} mm of stroke; εα={:.3}. Pinion axis Z, rack travels along X, pitch line at {:.3} mm from the axis. Working stroke {lo:.2} … {hi:.2} mm.",
                 2.0 * self.pinion.pitch,
                 2.0 * PI * self.pinion.pitch,
                 self.contact_ratio,
@@ -250,10 +298,10 @@ pub(crate) fn fields(_entry: &str, params: &str) -> Result<String, PluginError> 
             let [lo, hi] = rack.stroke;
             let [dlo, dhi] = rack.stroke_deg();
             json!({"rack_result":{"value":value,"hint":hint},
-                "stroke_result":{"value":format!("{lo:.2} … {hi:.2} мм"),
-                    "hint":format!("Шестерня {dlo:.1}° … {dhi:.1}°. В пределах хода зуб шестерни остаётся над зубчатой частью рейки.")}})
+                "stroke_result":{"value":trf!("{lo:.2} … {hi:.2} мм", "{lo:.2} … {hi:.2} mm"),
+                    "hint":trf!("Шестерня {dlo:.1}° … {dhi:.1}°. В пределах хода зуб шестерни остаётся над зубчатой частью рейки.", "Pinion {dlo:.1}° … {dhi:.1}°. Within the stroke the pinion tooth stays over the toothed part of the rack.")}})
         }
-        Err(error) => json!({"rack_result":{"value":"Проверьте ввод","hint":error.message},
+        Err(error) => json!({"rack_result":{"value":tr("Проверьте ввод", "Check the input"),"hint":error.message},
             "stroke_result":{"value":"—"}}),
     };
     Ok(patch.to_string())
@@ -283,12 +331,12 @@ fn extrude(
     Ok(())
 }
 
-enum Frame {
+enum Frame<'a> {
     Local,
-    Attached(crate::attachment::Attachment),
+    Attached(&'a crate::attachment::Attachment),
 }
 
-impl Frame {
+impl Frame<'_> {
     fn point(&self, p: [f64; 3]) -> [f64; 3] {
         match self {
             Self::Local => p,
@@ -331,7 +379,10 @@ fn require_free_joint_names() -> Result<(), PluginError> {
     if taken {
         return Err(field(invalid(
             "document",
-            format!("В документе уже есть сопряжение {DRIVER} или {SLIDER}. GearLab не создаёт второе с тем же именем: привод был бы неоднозначен."),
+            trf!(
+                "В документе уже есть сопряжение {DRIVER} или {SLIDER}. GearLab не создаёт второе с тем же именем: привод был бы неоднозначен.",
+                "The document already has a {DRIVER} or {SLIDER} joint. GearLab does not create a second one with the same name: the drive would be ambiguous."
+            ),
         )));
     }
     Ok(())
@@ -339,7 +390,7 @@ fn require_free_joint_names() -> Result<(), PluginError> {
 
 fn kinematics(
     rack: &Rack,
-    frame: &Frame,
+    frame: &Frame<'_>,
     occurrences: [u64; 2],
     mounts: [u64; 2],
 ) -> Result<Value, PluginError> {
@@ -424,13 +475,19 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
     if !is_preview && !crate::workflow::attached(&v)
         && !host("storage.get", json!({}))?["document"].is_null()
     {
-        return Err(field(invalid("document", "В документе уже сохранена передача GearLab.")));
+        return Err(field(invalid(
+            "document",
+            tr(
+                "В документе уже сохранена передача GearLab.",
+                "A GearLab transmission is already saved in the document.",
+            ),
+        )));
     }
     let parts = crate::workflow::parts(&v);
     let attached = crate::workflow::attached(&v);
     let r = rack.pinion.pitch;
-    let frame = if attached {
-        Frame::Attached(crate::attachment::prepare(
+    let att = if attached {
+        Some(crate::attachment::prepare_seated(
             &v,
             &[
                 crate::attachment::Shaft {
@@ -442,11 +499,18 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
                     axis: [1.0, 0.0, 0.0],
                 },
             ],
+            &[Some([0.0, rack.width]), None],
         )?)
     } else {
-        Frame::Local
+        None
     };
-    let linked = !is_preview && !parts;
+    let frame = att.as_ref().map_or(Frame::Local, Frame::Attached);
+    let target = if let Some(att) = &att {
+        crate::manufacture::target(&v, att, &[Some(PINION), None])?
+    } else {
+        None
+    };
+    let linked = !is_preview && !parts && target.is_none();
     if linked {
         require_free_joint_names()?;
     }
@@ -456,26 +520,32 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
     }
     report["preview"] = json!(is_preview);
     report["geometry_generated"] = json!(false);
-    let mut progress = Progress::new(5, "шестерня");
+    if is_preview && let Some(t) = target.as_ref() {
+        return Ok(crate::manufacture::preview_report(t, report));
+    }
+    let mut progress = Progress::new(5, tr("шестерня", "pinion"));
     let pinion = member(PINION)?;
     let bore: Vec<_> = (rack.bore > 0.0)
         .then_some(([0.0, 0.0], 0.5 * rack.bore))
         .into_iter()
         .collect();
     extrude(PINION, &rack.pinion_outline(), &bore, rack.width)?;
-    progress.complete("рейка");
+    progress.complete(tr("рейка", "rack"));
     let body = member(RACK)?;
     extrude(RACK, &rack.rack_outline(), &[], rack.width)?;
-    progress.complete("компоновка");
+    progress.complete(tr("компоновка", "layout"));
     host("component.activate", json!({"component":0}))?;
     if let Frame::Attached(att) = &frame {
         for occurrence in [pinion, body] {
             crate::move_placed_occurrence(occurrence, att.pose(crate::attachment::IDENTITY))?;
         }
     }
-    progress.complete(if linked { "связи" } else { "проверка" });
+    progress.complete(if linked { tr("связи", "joints") } else { tr("проверка", "check") });
+    if let Some(target) = target {
+        return crate::manufacture::finish(&target, report, &mut progress, is_preview);
+    }
     if is_preview {
-        progress.complete("проверка");
+        progress.complete(tr("проверка", "check"));
         return preview::finish(report, &mut progress);
     }
     if linked {
@@ -495,7 +565,7 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
             report["motion_study"] = crate::attachment::study(DRIVER, rack.stroke_deg()[1])?;
         }
     }
-    progress.complete("проверка");
+    progress.complete(tr("проверка", "check"));
     let measured = host("inspect.measure", json!({"bodies":[PINION, RACK]}))?;
     report["volumes_mm3"] = verify(&rack, &measured)?;
     report["geometry_generated"] = json!(true);
@@ -505,7 +575,7 @@ pub(crate) fn run(_entry: &str, params: &str) -> Result<String, PluginError> {
     }
     host("storage.set", json!({"document":data}))?;
     host("view.fit", json!({}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }
 

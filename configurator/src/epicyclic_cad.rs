@@ -1,41 +1,67 @@
 //! Native SolidCraft adapter for the analytical epicyclic drafts.
+use crate::spur::tr;
 use crate::{
     Gear, PluginError, Progress,
     attachment::{self, Attachment, IDENTITY, Shaft},
     axes::Matrix,
     cylindrical,
     epicyclic::{Cycloidal, HousingProfile, Planetary, Stage, Stator, Teeth},
-    field, host, move_placed_occurrence, outline, preview, reference, require_clean_joint,
-    workflow,
+    field, host, manufacture, move_placed_occurrence, outline, preview, reference,
+    require_clean_joint, workflow,
 };
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
+
+const INPUT_FLANGE_BASE: f64 = -2.5;
+const INPUT_FLANGE_HEIGHT: f64 = 2.0;
 
 pub(super) fn handles(entry: &str) -> bool {
     matches!(entry, "planetary-draft" | "cycloidal-draft")
 }
 
 pub(super) fn fields(entry: &str, params: &str) -> Result<String, PluginError> {
+    fields_with_inspection(entry, params, || {
+        host(
+            "document.inspect",
+            json!({"bodies":"names","timeline":"summary"}),
+        )
+    })
+}
+
+pub(super) fn fields_with_inspection(
+    entry: &str,
+    params: &str,
+    inspect: impl FnOnce() -> Result<Value, PluginError>,
+) -> Result<String, PluginError> {
     let v = reference::input(params)?;
     let patch = match Stage::solve(entry, &v) {
         Ok(stage) => {
             let (value, mut hint) = stage.summary();
-            let doc = host(
-                "document.inspect",
-                json!({"bodies":"names","timeline":"summary"}),
-            )?;
+            let doc = inspect()?;
             hint.push_str(if workflow::parts(&v) {
-                " Запуск создаст детали без сопряжений."
+                tr(
+                    " Запуск создаст детали без сопряжений.",
+                    " Run will create parts without joints.",
+                )
             } else if workflow::attached(&v) {
-                " Запуск привяжет механизм к выбранной центральной базе."
+                tr(
+                    " Запуск привяжет механизм к выбранной центральной базе.",
+                    " Run will attach the mechanism to the selected central datum.",
+                )
             } else if crate::blank_document(&doc) {
-                " В 3D показана компоновка. Запуск создаст сборку."
+                tr(
+                    " В 3D показана компоновка. Запуск создаст сборку.",
+                    " The layout is shown in 3D. Run will create the assembly.",
+                )
             } else {
-                " Только предпросмотр. Чтобы создать сборку, откройте новый пустой документ."
+                tr(
+                    " Только предпросмотр. Чтобы создать сборку, откройте новый пустой документ.",
+                    " Preview only. To create the assembly, open a new empty document.",
+                )
             });
             json!({"reference_result":{"value":value,"hint":hint}})
         }
-        Err(error) => json!({"reference_result":{"value":"Проверьте ввод","hint":error.message}}),
+        Err(error) => json!({"reference_result":{"value":tr("Проверьте ввод", "Check the input"),"hint":error.message}}),
     };
     Ok(patch.to_string())
 }
@@ -231,7 +257,7 @@ fn build_planetary(
         progress,
     )?;
 
-    progress.complete("сателлиты");
+    progress.complete(tr("сателлиты", "planets"));
     let mut planets = Vec::new();
     for i in 0..p.n {
         let name = format!("Planet {}", i + 1);
@@ -260,7 +286,7 @@ fn build_planetary(
         planets.push((i, occurrence, name));
     }
 
-    progress.complete("водило");
+    progress.complete(tr("водило", "carrier"));
     let carrier = member("Carrier")?;
     cylinder(
         "Carrier plate",
@@ -302,9 +328,9 @@ fn build_planetary(
     }
 
     progress.complete(if geometry_only {
-        "компоновка"
+        tr("компоновка", "layout")
     } else {
-        "связи"
+        tr("связи", "joints")
     });
     if geometry_only {
         return Ok(());
@@ -439,13 +465,13 @@ fn build_cycloidal(
         Stator::Housing { outer, profile, .. } => housing(c, outer, profile)?,
     }
 
-    progress.complete("эксцентрик");
+    progress.complete(tr("эксцентрик", "eccentric"));
     let eccentric = member("Eccentric")?;
     cylinder(
         "Input flange",
         c.bore + c.e + 1.0,
-        2.0,
-        [0.0, 0.0, -2.5],
+        INPUT_FLANGE_HEIGHT,
+        [0.0, 0.0, INPUT_FLANGE_BASE],
         "new",
         None,
         Some("Eccentric"),
@@ -460,7 +486,7 @@ fn build_cycloidal(
         None,
     )?;
 
-    progress.complete("диск");
+    progress.complete(tr("диск", "disc"));
     let disk = member("Cycloid disk")?;
     let mut circles = vec![([0.0, 0.0], c.bore)];
     for i in 0..c.output_count {
@@ -481,7 +507,7 @@ fn build_cycloidal(
         "Cycloid disk",
     )?;
 
-    progress.complete("выход");
+    progress.complete(tr("выход", "output"));
     let output = member("Output")?;
     cylinder(
         "Output plate",
@@ -515,9 +541,9 @@ fn build_cycloidal(
         ],
     )?;
     progress.complete(if geometry_only {
-        "компоновка"
+        tr("компоновка", "layout")
     } else {
-        "проверка"
+        tr("проверка", "check")
     });
     if geometry_only {
         return Ok(());
@@ -558,14 +584,29 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
         reserved.push("Stator");
     }
     workflow::guard(&v, &reserved, preview)?;
+    let (drive, seat) = match &stage {
+        Stage::Planetary(p) => ("Sun", [0.0, p.w]),
+        // The input flange has a flat bottom and an exposed top band outside
+        // the eccentric journal. The journal's own end is on the offset axis.
+        Stage::Cycloidal(_) => (
+            "Eccentric",
+            [INPUT_FLANGE_BASE, INPUT_FLANGE_BASE + INPUT_FLANGE_HEIGHT],
+        ),
+    };
     let att = if workflow::attached(&v) {
-        Some(attachment::prepare(
+        Some(attachment::prepare_seated(
             &v,
             &[Shaft {
                 point: [0.; 3],
                 axis: [0., 0., 1.],
             }],
+            &[Some(seat)],
         )?)
+    } else {
+        None
+    };
+    let target = if let Some(att) = &att {
+        manufacture::target(&v, att, &[Some(drive)])?
     } else {
         None
     };
@@ -575,6 +616,9 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     }
     report["preview"] = json!(preview);
     report["geometry_generated"] = json!(false);
+    if preview && let Some(t) = target.as_ref() {
+        return Ok(manufacture::preview_report(t, report));
+    }
     let extra = match &stage {
         Stage::Planetary(p) if p.teeth != Teeth::Spur => {
             3 * cylindrical::stage_count(p.teeth == Teeth::Herringbone, false)
@@ -584,17 +628,20 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     let mut progress = Progress::new(
         5 + extra,
         match &stage {
-            Stage::Planetary(_) => "солнце и кольцо",
-            Stage::Cycloidal(_) => "статор",
+            Stage::Planetary(_) => tr("солнце и кольцо", "sun and ring"),
+            Stage::Cycloidal(_) => tr("статор", "stator"),
         },
     );
-    let geometry_only = preview || workflow::parts(&v);
+    let geometry_only = preview || workflow::parts(&v) || target.is_some();
     match &stage {
         Stage::Planetary(p) => build_planetary(p, geometry_only, att.as_ref(), &mut progress)?,
         Stage::Cycloidal(c) => build_cycloidal(c, geometry_only, att.as_ref(), &mut progress)?,
     }
     if matches!(stage, Stage::Planetary(_)) {
-        progress.complete("проверка");
+        progress.complete(tr("проверка", "check"));
+    }
+    if let Some(target) = target {
+        return manufacture::finish(&target, report, &mut progress, preview);
     }
     if preview {
         return preview::finish(report, &mut progress);
@@ -611,6 +658,6 @@ pub(super) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     }
     host("storage.set", json!({"document":stored}))?;
     host("view.fit", json!({}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }

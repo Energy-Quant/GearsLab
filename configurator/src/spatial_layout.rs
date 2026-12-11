@@ -1,4 +1,6 @@
 //! Legacy installation studies and native, generated spatial pairs.
+use crate::spur::{tr, trf};
+use crate::bevel::stock::{self, Stock};
 use crate::{
     Invalid, PluginError, Progress, attachment, bevel, closed_pair_valid, field, host, invalid,
     model_kinematics, move_placed_occurrence, preview, reference, workflow,
@@ -31,7 +33,10 @@ impl Blank {
         {
             return Err(invalid(
                 "shaft_angle_deg",
-                "Не удалось построить конечную заготовку секционной пары.",
+                tr(
+                    "Не удалось построить конечную заготовку секционной пары.",
+                    "Could not build the finite blank of the sectional pair.",
+                ),
             ));
         }
         let z_min = meridian.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
@@ -42,7 +47,10 @@ impl Blank {
         if !(z_min.is_finite() && z_max.is_finite() && z_min < z_max) {
             return Err(invalid(
                 "face_width_mm",
-                "Заготовка секционной пары имеет вырожденную осевую границу.",
+                tr(
+                    "Заготовка секционной пары имеет вырожденную осевую границу.",
+                    "The sectional-pair blank has a degenerate axial bound.",
+                ),
             ));
         }
         // Match the straight-bevel builder: a small allowance only, never a
@@ -80,7 +88,7 @@ fn hypoid_blank(layout: &Layout, member: usize) -> Result<Blank, Invalid> {
     let delta = layout.reference.pitch_angle_deg[member].to_radians();
     let (sin_delta, cos_delta) = delta.sin_cos();
     if sin_delta <= 1e-12 || cos_delta <= 1e-12 {
-        return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+        return Err(invalid("shaft_angle_deg", tr("Вырожденный делительный конус.", "Degenerate pitch cone.")));
     }
     let screw = layout.screw_offsets()[member].abs();
     let module = layout.spec.outer_module;
@@ -108,7 +116,10 @@ fn hypoid_blank(layout: &Layout, member: usize) -> Result<Blank, Invalid> {
     if meridian.iter().any(|p| p[0] < 0.0) {
         return Err(invalid(
             "axis_offset_mm",
-            "Гиперболоидная заготовка уходит за ось. Уменьшите смещение или измените передачу.",
+            tr(
+                "Гиперболоидная заготовка уходит за ось. Уменьшите смещение или измените передачу.",
+                "The hyperboloid blank crosses the axis. Reduce the offset or change the pair.",
+            ),
         ));
     }
     Blank::new(meridian)
@@ -137,14 +148,17 @@ fn section_distances(layout: &Layout, member: usize, blank: &Blank) -> Result<Ve
     let toe = heel - layout.spec.face_width;
     let cos_delta = layout.reference.pitch_angle_deg[member].to_radians().cos();
     if cos_delta <= 1e-12 {
-        return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+        return Err(invalid("shaft_angle_deg", tr("Вырожденный делительный конус.", "Degenerate pitch cone.")));
     }
     let extended_toe = blank.z_min / cos_delta;
     let extended_heel = blank.z_max / cos_delta;
     if !(extended_toe > 0.0 && extended_toe < toe && extended_heel > heel) {
         return Err(invalid(
             "face_width_mm",
-            "Границы заготовки не требуют продления сечений за оба торца; построение остановлено, а не усечено молча.",
+            tr(
+                "Границы заготовки не требуют продления сечений за оба торца; построение остановлено, а не усечено молча.",
+                "The blank bounds do not require extending sections past both faces; the build was stopped instead of silently truncated.",
+            ),
         ));
     }
     let mut stations = Vec::with_capacity(ACTIVE_STATIONS + 8);
@@ -167,7 +181,10 @@ fn section_distances(layout: &Layout, member: usize, blank: &Blank) -> Result<Ve
     if stations.len() >= 25 {
         return Err(invalid(
             "face_width_mm",
-            "Слишком протяжённые торцевые границы для секционного построения. Уменьшите ширину венца или измените передачу.",
+            tr(
+                "Слишком протяжённые торцевые границы для секционного построения. Уменьшите ширину венца или измените передачу.",
+                "Face bounds too long for the sectional build. Reduce the face width or change the pair.",
+            ),
         ));
     }
     Ok(stations)
@@ -191,6 +208,40 @@ fn trim_with_blank(name: &str, blank: &Blank) -> Result<u64, PluginError> {
         json!({"sketch":sketch_id,"axis":"y","angle":360,"operation":"intersect","targets":[name],"name":format!("{name} sectional face limits")}),
     )?;
     Ok(sketch_id)
+}
+
+struct SectionalSketches {
+    component: u64,
+    ids: Vec<u64>,
+}
+
+fn hide_sectional_sketches(
+    occurrences: [u64; 2],
+    sketches: [SectionalSketches; 2],
+) -> Result<(), PluginError> {
+    // SolidCraft 0.60.2 carries Browser group visibility across plugin commits.
+    // Individual sketch visibility is lost when the host adopts the scratch session.
+    let mut groups = Vec::new();
+    for (occurrence, sketches) in occurrences.into_iter().zip(sketches) {
+        let items: Vec<_> = sketches.ids.iter().map(u64::to_string).collect();
+        let group = host(
+            "browser.group",
+            json!({
+                "component": sketches.component,
+                "folder": "sketches",
+                "name": tr("Сечения зубьев и заготовка", "Tooth sections and blank"),
+                "items": items,
+            }),
+        )?["group"]
+            .as_u64()
+            .ok_or_else(|| PluginError::Trap("browser.group missing group id".into()))?;
+        groups.push(format!("o:{occurrence}/g{group}"));
+    }
+    host(
+        "browser.visibility",
+        json!({"visible":false,"tree_folders":groups}),
+    )?;
+    Ok(())
 }
 
 /// One angular pitch of a periodic full outline, closed through the axis.
@@ -268,7 +319,7 @@ impl Layout {
             Some("oblique") => Family::Oblique,
             Some("circular") => Family::Circular,
             Some("hypoid") => Family::Hypoid,
-            _ => return Err(invalid("family", "Неизвестная компоновка.")),
+            _ => return Err(invalid("family", tr("Неизвестная компоновка.", "Unknown layout."))),
         };
         let spec = reference::bevel_input(v)?;
         let reference = bevel::solve(spec)?;
@@ -276,7 +327,10 @@ impl Layout {
         if !(5.0..=45.).contains(&beta.abs()) {
             return Err(invalid(
                 "trace_angle_deg",
-                "Задайте угол от 5° до 45° по модулю; знак задаёт руку.",
+                tr(
+                    "Задайте угол от 5° до 45° по модулю; знак задаёт руку.",
+                    "Enter an angle from 5° to 45° in magnitude; the sign sets the hand.",
+                ),
             ));
         }
         let radius = if family == Family::Oblique {
@@ -287,7 +341,10 @@ impl Layout {
         if family != Family::Oblique && !(2.0..=2000.).contains(&radius) {
             return Err(invalid(
                 "trace_radius_mm",
-                "Допустимый радиус линии на развёртке: 2–2000 мм.",
+                tr(
+                    "Допустимый радиус линии на развёртке: 2–2000 мм.",
+                    "Allowed trace radius on the development: 2–2000 mm.",
+                ),
             ));
         }
         let offset = if family == Family::Hypoid {
@@ -298,7 +355,10 @@ impl Layout {
         if family == Family::Hypoid && !(0.1..=100.).contains(&offset.abs()) {
             return Err(invalid(
                 "axis_offset_mm",
-                "Для скрещивающихся осей задайте ненулевое смещение 0,1–100 мм по модулю.",
+                tr(
+                    "Для скрещивающихся осей задайте ненулевое смещение 0,1–100 мм по модулю.",
+                    "For crossed axes enter a nonzero offset of 0.1–100 mm in magnitude.",
+                ),
             ));
         }
         let layout = Self {
@@ -333,7 +393,10 @@ impl Layout {
             if c.abs() >= 1. {
                 return Err(invalid(
                     "trace_radius_mm",
-                    "Дуга не покрывает всю ширину венца. Увеличьте радиус линии или уменьшите ширину.",
+                    tr(
+                        "Дуга не покрывает всю ширину венца. Увеличьте радиус линии или уменьшите ширину.",
+                        "The arc does not cover the full face width. Increase the trace radius or reduce the width.",
+                    ),
                 ));
             }
             return Ok(self.beta.signum() * (cy.atan2(cx) - c.acos()));
@@ -341,7 +404,10 @@ impl Layout {
         if arg.abs() >= 1. {
             return Err(invalid(
                 "trace_angle_deg",
-                "Косая линия не достигает малого торца при таком угле и ширине.",
+                tr(
+                    "Косая линия не достигает малого торца при таком угле и ширине.",
+                    "The oblique trace does not reach the small face at this angle and width.",
+                ),
             ));
         }
         Ok(self.beta.signum() * (b - arg.asin()))
@@ -372,7 +438,7 @@ impl Layout {
         let delta = self.reference.pitch_angle_deg[member].to_radians();
         let sin_delta = delta.sin();
         if sin_delta <= 1e-12 {
-            return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+            return Err(invalid("shaft_angle_deg", tr("Вырожденный делительный конус.", "Degenerate pitch cone.")));
         }
         let hand = if member == 0 { 1.0 } else { -1.0 };
         let trace = hand * self.angle(u)? / sin_delta;
@@ -395,7 +461,10 @@ impl Layout {
             if !(mapped_radius.is_finite() && mapped_radius > 0.0) {
                 return Err(invalid(
                     "axis_offset_mm",
-                    "Смещение делает гиперболоидное сечение сингулярным. Уменьшите смещение или измените передачу.",
+                    tr(
+                        "Смещение делает гиперболоидное сечение сингулярным. Уменьшите смещение или измените передачу.",
+                        "The offset makes the hyperboloid section singular. Reduce the offset or change the pair.",
+                    ),
                 ));
             }
             let angle = base_angle + screw_phase + trace;
@@ -414,7 +483,10 @@ impl Layout {
             if !(r0 > 0.0 && d.abs() < 0.75 * r0) {
                 return Err(invalid(
                     "axis_offset_mm",
-                    "Смещение слишком велико для малого торца знаковой гиперболоидной ссылки. Уменьшите E, ширину или измените угол осей.",
+                    tr(
+                        "Смещение слишком велико для малого торца знаковой гиперболоидной ссылки. Уменьшите E, ширину или измените угол осей.",
+                        "The offset is too large for the small face of the sign-preserving hyperboloid reference. Reduce E, the width, or change the shaft angle.",
+                    ),
                 ));
             }
         }
@@ -423,12 +495,15 @@ impl Layout {
 
     pub(super) fn toothed_report(&self, backlash: f64) -> (Value, String, String) {
         let (id, label) = match self.family {
-            Family::Oblique => ("oblique_bevel_flat_crown_sectional_draft", "Тангенциальная коническая"),
+            Family::Oblique => (
+                "oblique_bevel_flat_crown_sectional_draft",
+                tr("Тангенциальная коническая", "Tangential bevel"),
+            ),
             Family::Circular => (
                 "circular_bevel_sectional_draft",
-                "Коническая с круговой линией",
+                tr("Коническая с круговой линией", "Bevel with circular trace"),
             ),
-            Family::Hypoid => ("hypoid_sectional_draft", "Гипоидная"),
+            Family::Hypoid => ("hypoid_sectional_draft", tr("Гипоидная", "Hypoid")),
         };
         let spec = &self.spec;
         let screw = self.screw_offsets();
@@ -448,10 +523,13 @@ impl Layout {
             "method":method,"sectional_loft":{"active_stations":9,"spacing":"nine_equal_active_stations_plus_blank_covering_extensions","sectorization":"one_ordered_pitch_per_loft_then_circular_pattern","vertex_indexing":"identical_sector_outline_order","correspondence":"up_to_64_indexed_connector_vertices","end_caps":"not_planar; revolved_blank_intersection"},"sampled_flanks":true,
             "oblique_crown":(self.family==Family::Oblique).then_some(json!({"generating_surface":"unmodified_flat_sided_complementary_crown","meshing_residual":"normal_dot_relative_velocity_zero","active_flank_points_per_side":16,"root":"continuous_branch_then_explicit_radial_relief_not_conjugate","crowning":"none","transmission_error_certification":"none"})),
             "hypoid_reference":(self.family==Family::Hypoid).then_some(json!({"instantaneous_screw_offsets_mm":screw,"signed_wheel_axis_origin_mm":[0.0,self.offset,0.0],"e_zero_limit":"ordinary_scaled_rim"})),
-            "wheel_generation":(self.family!=Family::Oblique).then_some(json!({"method":"pinion_form_hob","extra_tool_addendum_mm":0.25*spec.outer_module,"extra_tool_tip":"tangent_rounded_relief","axes_offset_mm":self.offset,"root_extension":"nonworking_relief","machine_settings":false})),
+            "wheel_generation":(self.family!=Family::Oblique).then_some(json!({"method":"pinion_form_hob","extra_tool_addendum_mm":0.25*spec.outer_module,"extra_tool_tip":"tangent_rounded_relief","axes_offset_mm":self.offset,"root_extension":if self.family==Family::Hypoid {"sampled_rounded_hob_limit"}else{"nonworking_relief"},"machine_settings":false})),
             "contact_analysis":"none","rating":"none"}),
             format!("{label} · z = {}/{}", spec.teeth[0], spec.teeth[1]),
-            "Секционные зубья обрезаны заготовкой по границам венца. Настройка станка, TCA, пятно контакта и несущая способность не рассчитываются.".into(),
+            tr(
+                "Секционные зубья обрезаны заготовкой по границам венца. Настройка станка, TCA, пятно контакта и несущая способность не рассчитываются.",
+                "Sectional teeth are trimmed by the blank at the rim bounds. Machine settings, TCA, contact pattern, and load rating are not computed.",
+            ).into(),
         )
     }
 
@@ -459,20 +537,28 @@ impl Layout {
         &self,
         rims: Option<&[bevel::Rim; 2]>,
         backlash: f64,
-    ) -> Result<([u64; 2], Vec<u64>), PluginError> {
+        blanks: &[Blank; 2],
+        backing: &[Stock; 2],
+    ) -> Result<([u64; 2], [SectionalSketches; 2]), PluginError> {
         let mut occurrences = [0; 2];
-        let mut construction_sketches = Vec::new();
+        let mut construction_sketches = std::array::from_fn(|_| SectionalSketches {
+            component: 0,
+            ids: Vec::new(),
+        });
         for i in 0..2 {
             let name = ["Pinion", "Wheel"][i];
-            occurrences[i] = host(
+            let created = host(
                 "component.create",
                 json!({"name":name,"parent":0,"activate":true,"grounded":false}),
-            )?["occurrence"]
-                .as_u64()
+            )?;
+            occurrences[i] = created["occurrence"].as_u64()
                 .ok_or_else(|| PluginError::Trap(format!("{name} has no occurrence")))?;
+            let sketches = &mut construction_sketches[i];
+            sketches.component = created["component"].as_u64()
+                .ok_or_else(|| PluginError::Trap(format!("{name} has no component")))?;
             let delta_cos = self.reference.pitch_angle_deg[i].to_radians().cos();
-            let blank = sectional_blank(self, i).map_err(field)?;
-            let distances = section_distances(self, i, &blank).map_err(field)?;
+            let blank = &blanks[i];
+            let distances = section_distances(self, i, blank).map_err(field)?;
             let mut sections = Vec::new();
             let mut count = None;
             let mut sector_count = None;
@@ -504,7 +590,7 @@ impl Layout {
                 }
                 let sketch = format!("{name} tooth sector section {:02}", station + 1);
                 let sketch_id = preview::section(&sketch, u * delta_cos, &sector, &[])?;
-                construction_sketches.push(sketch_id);
+                sketches.ids.push(sketch_id);
                 sections.push(json!({"sketch":sketch_id}));
             }
             host(
@@ -512,11 +598,12 @@ impl Layout {
                 json!({"sections":sections,"operation":"new","name":format!("{name} indexed tooth sections"),"body_name":name,
                 "connectors":indexed_connectors(sector_count.unwrap_or(0), sections.len())}),
             )?;
-            construction_sketches.push(trim_with_blank(name, &blank)?);
+            sketches.ids.push(trim_with_blank(name, blank)?);
             host(
                 "solid.pattern.circular",
                 json!({"bodies":[name],"join":true,"axis":"Z","count":self.spec.teeth[i],"name":format!("{name} teeth")}),
             )?;
+            sketches.ids.push(backing[i].add(name)?);
             host("component.activate", json!({"component":0}))?;
         }
         Ok((occurrences, construction_sketches))
@@ -524,15 +611,21 @@ impl Layout {
 
     pub fn report(&self) -> (Value, String, String) {
         let (id, label) = match self.family {
-            Family::Oblique => ("oblique_bevel_layout", "Тангенциальная коническая"),
-            Family::Circular => ("spiral_bevel_layout", "Коническая с круговой линией"),
-            Family::Hypoid => ("hypoid_layout", "Гипоидная"),
+            Family::Oblique => ("oblique_bevel_layout", tr("Тангенциальная коническая", "Tangential bevel")),
+            Family::Circular => ("spiral_bevel_layout", tr("Коническая с круговой линией", "Bevel with circular trace")),
+            Family::Hypoid => ("hypoid_layout", tr("Гипоидная", "Hypoid")),
         };
         let spec = &self.spec;
         let hint = if self.family == Family::Hypoid {
-            "Конусы обозначают габариты, не рабочие аксоиды. Смещение измеряется по общей нормали осей."
+            tr(
+                "Конусы обозначают габариты, не рабочие аксоиды. Смещение измеряется по общей нормали осей.",
+                "The cones mark the envelopes, not the working axodes. The offset is measured along the common normal of the axes.",
+            )
         } else {
-            "Линии показаны на развёртке конуса, не изображают боковые поверхности зубьев."
+            tr(
+                "Линии показаны на развёртке конуса, не изображают боковые поверхности зубьев.",
+                "The traces are shown on the cone development; they do not depict the tooth flanks.",
+            )
         };
         (
             json!({"format":1,"type":id,"geometry_generated":false,"tooth_contact_validated":false,"rated":false,
@@ -541,7 +634,7 @@ impl Layout {
             "envelope_diameters_mm":self.reference.outer_diameter,"tooth_ratio":self.reference.ratio,
             "geometry_meaning":"габариты и линии, не рабочие зубья",
             "method":"developed_cone_installation_guides_only_v1"}),
-            format!("{label} · E = {:.2} мм", self.offset),
+            trf!("{label} · E = {:.2} мм", "{label} · E = {:.2} mm", self.offset),
             hint.into(),
         )
     }
@@ -554,7 +647,7 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
     if !(0.0..=1.0).contains(&backlash) {
         return Err(field(invalid(
             "backlash_mm",
-            "Допустимый боковой зазор: 0–1 мм.",
+            tr("Допустимый боковой зазор: 0–1 мм.", "Allowed backlash: 0–1 mm."),
         )));
     }
     let (generated, _, _) = layout.toothed_report(backlash);
@@ -565,6 +658,30 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
     let is_preview = preview::active()?;
     workflow::guard(v, &["Pinion", "Wheel"], is_preview)?;
     let spec = layout.spec;
+    let deltas = layout.reference.pitch_angle_deg.map(f64::to_radians);
+    let (mean_diameters, beta) = if layout.family == Family::Hypoid {
+        let rm = layout.reference.outer_distance - 0.5 * spec.face_width;
+        let screw = layout.screw_offsets();
+        (
+            [0, 1].map(|i| 2. * (rm * deltas[i].sin()).hypot(screw[i])),
+            None,
+        )
+    } else {
+        (layout.reference.mean_diameter, Some(layout.beta))
+    };
+    let requirement = stock::sizing(spec.teeth, mean_diameters, beta).map_err(field)?;
+    let trim = |i| sectional_blank(&layout, i).map_err(field);
+    let blanks = [trim(0)?, trim(1)?];
+    let plan = |i: usize| Stock::new(i, &blanks[i].meridian, deltas[i], requirement).map_err(field);
+    let stock = [plan(0)?, plan(1)?];
+    stock::check_pair(
+        &stock,
+        [&blanks[0].meridian, &blanks[1].meridian],
+        [None; 2],
+        spec.shaft_angle_deg.to_radians(),
+        layout.offset,
+    ).map_err(field)?;
+    report["root_backing"] = stock::report(requirement, &stock);
     let rim = |i: usize| {
         bevel::rim(
             spec.teeth[i],
@@ -603,7 +720,7 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
         wheel_axis,
     );
     let att = if workflow::attached(v) {
-        Some(attachment::prepare(
+        Some(attachment::prepare_seated(
             v,
             &[
                 attachment::Shaft {
@@ -615,16 +732,26 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
                     axis: wheel_shaft.1,
                 },
             ],
+            &stock.each_ref().map(|backing| Some(backing.seats)),
         )?)
+    } else {
+        None
+    };
+    let target = if let Some(att) = &att {
+        crate::manufacture::target(v, att, &[Some("Pinion"), Some("Wheel")])?
     } else {
         None
     };
     if workflow::parts(v) || att.is_some() {
         report["build_mode"] = v["build_mode"].clone();
     }
-    let mut progress = Progress::new(4, "секционные зубья");
-    let ([pinion, wheel], construction_sketches) = layout.draw_toothed(rims.as_ref(), backlash)?;
-    progress.complete("компоновка");
+    if is_preview && let Some(t) = target.as_ref() {
+        return Ok(crate::manufacture::preview_report(t, report));
+    }
+    let mut progress = Progress::new(4, tr("секционные зубья", "sectional teeth"));
+    let ([pinion, wheel], construction_sketches) =
+        layout.draw_toothed(rims.as_ref(), backlash, &blanks, &stock)?;
+    progress.complete(tr("компоновка", "layout"));
     if let Some(frame) = &att {
         move_placed_occurrence(pinion, frame.pose(attachment::IDENTITY))?;
     }
@@ -633,16 +760,17 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
         att.as_ref()
             .map_or(wheel_pose, |frame| frame.pose(wheel_pose)),
     )?;
-    progress.complete(if is_preview || workflow::parts(v) {
-        "проверка"
+    progress.complete(if is_preview || workflow::parts(v) || target.is_some() {
+        tr("проверка", "check")
     } else {
-        "связи"
+        tr("связи", "joints")
     });
+    if let Some(target) = target {
+        hide_sectional_sketches([pinion, wheel], construction_sketches)?;
+        return crate::manufacture::finish(&target, report, &mut progress, is_preview);
+    }
     if is_preview {
-        host(
-            "browser.visibility",
-            json!({"visible":false,"items":construction_sketches}),
-        )?;
+        hide_sectional_sketches([pinion, wheel], construction_sketches)?;
         return preview::finish(report, &mut progress);
     }
     if !workflow::parts(v) {
@@ -662,22 +790,19 @@ pub(super) fn run(v: &Value, mut report: Value) -> Result<String, PluginError> {
             report["motion_study"] = attachment::study("Pinion shaft", 360.0)?;
         }
     }
-    progress.complete("проверка");
+    progress.complete(tr("проверка", "check"));
     let measured = host("inspect.measure", json!({"bodies":["Pinion","Wheel"]}))?;
     if !closed_pair_valid(&measured) {
         return Err(PluginError::Trap(format!(
             "spatial sectional build did not produce two closed bodies: {measured}"
         )));
     }
-    host(
-        "browser.visibility",
-        json!({"visible":false,"items":construction_sketches}),
-    )?;
+    hide_sectional_sketches([pinion, wheel], construction_sketches)?;
     host("view.fit", json!({}))?;
     report["geometry_generated"] = json!(true);
     report["preview"] = json!(false);
     host("storage.set", json!({"document":report}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }
 

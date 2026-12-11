@@ -1,7 +1,11 @@
 //! Reference cones and nominal loads for an external straight bevel pair.
-use crate::spur::{Invalid, invalid};
+use crate::spur::{Invalid, invalid, tr, trf};
 use std::f64::consts::{PI, TAU};
 
+#[path = "bevel_backing.rs"]
+pub(crate) mod backing;
+#[path = "bevel_stock.rs"]
+pub(crate) mod stock;
 #[path = "octoid.rs"]
 mod octoid;
 
@@ -37,25 +41,25 @@ pub(super) struct NominalLoad {
 pub(super) fn solve(spec: Input) -> Result<Reference, Invalid> {
     let [z1, z2] = spec.teeth;
     if !(12..=100).contains(&z1) {
-        return Err(invalid("pinion_teeth", "Допустимо 12–100 зубьев."));
+        return Err(invalid("pinion_teeth", tr("Допустимо 12–100 зубьев.", "Allowed: 12–100 teeth.")));
     }
     if !(z1..=100).contains(&z2) {
-        return Err(invalid("wheel_teeth", "Не меньше z₁ и не больше 100."));
+        return Err(invalid("wheel_teeth", tr("Не меньше z₁ и не больше 100.", "Not less than z₁ and not more than 100.")));
     }
     if !(1.0..=10.0).contains(&spec.outer_module) {
-        return Err(invalid("outer_module_mm", "Допустимо 1–10 мм."));
+        return Err(invalid("outer_module_mm", tr("Допустимо 1–10 мм.", "Allowed: 1–10 mm.")));
     }
     if !(15.0..=150.0).contains(&spec.shaft_angle_deg) {
-        return Err(invalid("shaft_angle_deg", "Допустимо 15–150°."));
+        return Err(invalid("shaft_angle_deg", tr("Допустимо 15–150°.", "Allowed: 15–150°.")));
     }
     if !(14.5..=30.0).contains(&spec.pressure_angle_deg) {
-        return Err(invalid("pressure_angle_deg", "Допустимо 14,5–30°."));
+        return Err(invalid("pressure_angle_deg", tr("Допустимо 14,5–30°.", "Allowed: 14.5–30°.")));
     }
     if spec
         .torque_nm
         .is_some_and(|v| !(0.01..=100_000.0).contains(&v))
     {
-        return Err(invalid("torque_nm", "Допустимо 0,01–100 000 Н·м."));
+        return Err(invalid("torque_nm", tr("Допустимо 0,01–100 000 Н·м.", "Allowed: 0.01–100,000 N·m.")));
     }
 
     // KHK §4.4: both reference cones share their apex and outer cone distance.
@@ -70,7 +74,10 @@ pub(super) fn solve(spec: Input) -> Result<Reference, Invalid> {
     {
         return Err(invalid(
             "shaft_angle_deg",
-            "Этот угол и отношение не дают двух острых внешних делительных конусов.",
+            tr(
+                "Этот угол и отношение не дают двух острых внешних делительных конусов.",
+                "This angle and ratio do not yield two acute external pitch cones.",
+            ),
         ));
     }
     let outer_diameter = spec.teeth.map(|z| f64::from(z) * spec.outer_module);
@@ -78,8 +85,9 @@ pub(super) fn solve(spec: Input) -> Result<Reference, Invalid> {
     if !(0.1..=outer_distance / 3.0).contains(&spec.face_width) {
         return Err(invalid(
             "face_width_mm",
-            format!(
-                "Ширина должна быть не меньше 0,1 мм и не больше R/3 (R = {outer_distance:.3} мм)."
+            trf!(
+                "Ширина должна быть не меньше 0,1 мм и не больше R/3 (R = {outer_distance:.3} мм).",
+                "Width must be at least 0.1 mm and at most R/3 (R = {outer_distance:.3} mm)."
             ),
         ));
     }
@@ -163,6 +171,10 @@ impl FaceBlank {
 }
 
 impl Rim {
+    pub fn enclosing_cone_slope(&self) -> f64 {
+        self.outline.iter().map(|[x, y]| x.hypot(*y)).fold(0., f64::max) / self.outer_z
+    }
+
     fn sector(&self, teeth: u32) -> Vec<[f64; 2]> {
         let n = self.outline.len() / teeth as usize;
         let half = PI / f64::from(teeth);
@@ -215,7 +227,10 @@ pub(super) fn rim(
     if root <= 0.0 || tip >= PI / 2.0 {
         return Err(invalid(
             "shaft_angle_deg",
-            "Угол конуса не оставляет места для вершины и впадины зуба.",
+            tr(
+                "Угол конуса не оставляет места для вершины и впадины зуба.",
+                "The cone angle leaves no room for the tooth tip and root.",
+            ),
         ));
     }
     let tooth_pitch = TAU / f64::from(teeth);
@@ -227,7 +242,10 @@ pub(super) fn rim(
     if half(tip) <= 0.0 || half(start) >= tooth_pitch / 2.0 {
         return Err(invalid(
             "backlash_mm",
-            "Зуб заострён или впадина сомкнулась: измените число зубьев, угол профиля или зазор.",
+            tr(
+                "Зуб заострён или впадина сомкнулась: измените число зубьев, угол профиля или зазор.",
+                "Tooth is pointed or the root is closed: change the tooth count, profile angle, or backlash.",
+            ),
         ));
     }
     let outer_z = distance * delta.cos();

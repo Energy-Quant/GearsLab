@@ -2,13 +2,12 @@
 import argparse
 import json
 import math
-import re
-import subprocess
+import os
 import tempfile
 from pathlib import Path
 
 from check_epicyclic import install
-from check_host import cli
+from check_host import cli, isolated_env
 
 
 def check(archive, scratch):
@@ -59,11 +58,9 @@ def check(archive, scratch):
     p = {"worm_length_mm": 5}
     errors = []
     for scratch_mode in (True, False):
-        result = subprocess.run(["solidcraft-cli", *args("worm-family", p, scratch_mode)],
-                                capture_output=True, text=True, check=False)
-        assert result.returncode != 0, (scratch_mode, result.stdout)
-        assert re.search(r"длин|нарезк", result.stderr, re.IGNORECASE), result.stderr
-        errors.append(result.stderr.strip())
+        result = cli(*args("worm-family", p, scratch_mode),
+                     reject=("cutting length", "длина нарезки"))
+        errors.append(result["error"])
     assert errors[0] == errors[1], errors
     return {"archive": archive.name, "fixtures": rows, "short_pair_error": errors[0]}
 
@@ -73,4 +70,6 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gearlab-za-") as tmp:
-        print(json.dumps(check(args.archive.resolve(), Path(tmp)), indent=2, ensure_ascii=False))
+        scratch = Path(tmp)
+        os.environ.update(isolated_env(scratch))
+        print(json.dumps(check(args.archive.resolve(), scratch), indent=2, ensure_ascii=False))

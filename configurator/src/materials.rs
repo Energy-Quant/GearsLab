@@ -1,10 +1,15 @@
 //! Sourced material presets and static screening for homogeneous ductile metals.
 
+use crate::spur::tr;
 use crate::strength::{Assessment, Case};
 
 pub const CATALOG: &str = "gearlab_metals_v2";
-const YIELD_SOURCE: &str = "ГОСТ 1050-2013, п. 7.1.17, табл. 4";
-const ELASTIC_SOURCE: &str = "СП 16.13330.2017, табл. Б.1";
+type Text = (&'static str, &'static str);
+const YIELD_SOURCE: Text = (
+    "ГОСТ 1050-2013, п. 7.1.17, табл. 4",
+    "GOST 1050-2013, cl. 7.1.17, table 4",
+);
+const ELASTIC_SOURCE: Text = ("СП 16.13330.2017, табл. Б.1", "SP 16.13330.2017, table B.1");
 pub const STATIC_METHOD: &str = "lewis_hertz_tresca_static_torque_reserve_v1";
 pub const STATIC_CONTACT_SOURCE: &str =
     "Shigley 8th ed., Hertz Tutorial 3-19, Fig. 3-39; Johnson, Contact Mechanics, sec. 6.1";
@@ -17,18 +22,29 @@ const HERTZ_LINE_SHEAR_RATIO: f64 = 0.30;
 #[derive(Clone, Copy)]
 pub struct Grade {
     pub id: &'static str,
-    pub name: &'static str,
-    pub condition: &'static str,
+    name: Text,
+    pub condition: Text,
     pub props: Properties,
-    pub elastic_source: &'static str,
-    pub yield_source: &'static str,
+    pub elastic_source: Text,
+    pub yield_source: Text,
 }
 
-const fn carbon(id: &'static str, name: &'static str, yield_mpa: f64) -> Grade {
+impl Grade {
+    pub fn display_text(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        (
+            tr(self.name.0, self.name.1),
+            tr(self.condition.0, self.condition.1),
+            tr(self.elastic_source.0, self.elastic_source.1),
+            tr(self.yield_source.0, self.yield_source.1),
+        )
+    }
+}
+
+const fn carbon(id: &'static str, name: Text, yield_mpa: f64) -> Grade {
     Grade {
         id,
         name,
-        condition: "нормализованный образец",
+        condition: ("нормализованный образец", "normalized specimen"),
         props: Properties {
             elastic_gpa: Some(NOMINAL_STEEL_E_GPA),
             poisson: Some(NOMINAL_STEEL_NU),
@@ -41,11 +57,11 @@ const fn carbon(id: &'static str, name: &'static str, yield_mpa: f64) -> Grade {
 
 const fn preset(
     id: &'static str,
-    name: &'static str,
-    condition: &'static str,
+    name: Text,
+    condition: Text,
     data: (f64, f64, Option<f64>),
-    elastic_source: &'static str,
-    yield_source: &'static str,
+    elastic_source: Text,
+    yield_source: Text,
 ) -> Grade {
     Grade {
         id,
@@ -61,102 +77,135 @@ const fn preset(
     }
 }
 
-const AS_CAST: &str = "непрерывное литьё M07";
-const UNCONTROLLED_5949: &str = "ГОСТ 5949-2018, п. 7.1.7: текучесть не нормирована";
-const BRONZE_PROOF: &str = "CDA: есть предел при полном удлинении 0,5 %, не Rp0,2";
+const AS_CAST: Text = ("непрерывное литьё M07", "continuous casting M07");
+const UNCONTROLLED_5949: Text = (
+    "ГОСТ 5949-2018, п. 7.1.7: текучесть не нормирована",
+    "GOST 5949-2018, cl. 7.1.7: yield strength is unspecified",
+);
+const BRONZE_PROOF: Text = (
+    "CDA: есть предел при полном удлинении 0,5 %, не Rp0,2",
+    "CDA: lists strength at 0.5% total extension, not Rp0.2",
+);
+const CONDITION_UNKNOWN: Text = ("состояние не задано", "condition unspecified");
+const ENGINIGER_MARTENSITIC: Text = (
+    "Enginiger: E при 20 °C; HighExpert: ν=0,29, оценка из диапазона 0,27–0,30",
+    "Enginiger: E at 20 °C; HighExpert: ν=0.29, estimated from the range 0.27–0.30",
+);
+const T6_REFERENCE: Text = ("T6, справочные данные", "T6, reference data");
 const GRADES: &[Grade] = &[
-    carbon("steel20_n", "Сталь 20", 245.0),
-    carbon("steel35_n", "Сталь 35", 315.0),
-    carbon("steel40_n", "Сталь 40", 335.0),
-    carbon("steel45_n", "Сталь 45", 355.0),
-    carbon("steel50_n", "Сталь 50", 375.0),
+    carbon("steel20_n", ("Сталь 20", "Steel 20"), 245.0),
+    carbon("steel35_n", ("Сталь 35", "Steel 35"), 315.0),
+    carbon("steel40_n", ("Сталь 40", "Steel 40"), 335.0),
+    carbon("steel45_n", ("Сталь 45", "Steel 45"), 355.0),
+    carbon("steel50_n", ("Сталь 50", "Steel 50"), 375.0),
     preset(
         "ss20kh13_qt1",
-        "20Х13",
-        "закалка и отпуск, вариант 1",
+        ("20Х13", "20Х13"),
+        ("закалка и отпуск, вариант 1", "quenched and tempered, option 1"),
         (218.0, 0.29, Some(440.0)),
-        "Enginiger: E при 20 °C; HighExpert: ν=0,29, оценка из диапазона 0,27–0,30",
-        "ГОСТ 5949-2018, табл. 3, вариант 1, образцы от заготовки ≤60 мм",
+        ENGINIGER_MARTENSITIC,
+        (
+            "ГОСТ 5949-2018, табл. 3, вариант 1, образцы от заготовки ≤60 мм",
+            "GOST 5949-2018, table 3, option 1, specimens from blanks ≤60 mm",
+        ),
     ),
     preset(
         "ss30kh13",
-        "30Х13",
-        "состояние не задано",
+        ("30Х13", "30Х13"),
+        CONDITION_UNKNOWN,
         (216.0, 0.29, None),
-        "Enginiger: E при 20 °C; HighExpert: ν=0,29, оценка из диапазона 0,27–0,30",
+        ENGINIGER_MARTENSITIC,
         UNCONTROLLED_5949,
     ),
     preset(
         "ss40kh13",
-        "40Х13",
-        "состояние не задано",
+        ("40Х13", "40Х13"),
+        CONDITION_UNKNOWN,
         (214.0, 0.29, None),
-        "Металлоторг: E при 20 °C; HighExpert: ν=0,29, оценка из диапазона 0,27–0,30",
+        (
+            "Металлоторг: E при 20 °C; HighExpert: ν=0,29, оценка из диапазона 0,27–0,30",
+            "Metallotorg: E at 20 °C; HighExpert: ν=0.29, estimated from the range 0.27–0.30",
+        ),
         UNCONTROLLED_5949,
     ),
     preset(
         "ss12kh18n10t_q",
-        "12Х18Н10Т",
-        "закалка 1020–1100 °C",
+        ("12Х18Н10Т", "12Х18Н10Т"),
+        ("закалка 1020–1100 °C", "quenched at 1020–1100 °C"),
         (198.0, 0.30, Some(196.0)),
-        "Enginiger: E при 20 °C; SCI P291 §2.2.2: типовое ν аустенитных сталей",
-        "ГОСТ 5949-2018, табл. 3, образцы от заготовки ≤60 мм",
+        (
+            "Enginiger: E при 20 °C; SCI P291 §2.2.2: типовое ν аустенитных сталей",
+            "Enginiger: E at 20 °C; SCI P291 §2.2.2: typical ν for austenitic steels",
+        ),
+        (
+            "ГОСТ 5949-2018, табл. 3, образцы от заготовки ≤60 мм",
+            "GOST 5949-2018, table 3, specimens from blanks ≤60 mm",
+        ),
     ),
     preset(
         "al6061_t6",
-        "Алюминий 6061-T6",
-        "T6, справочные данные",
+        ("Алюминий 6061-T6", "Aluminum 6061-T6"),
+        T6_REFERENCE,
         (68.9, 0.33, Some(276.0)),
-        "ASM Material Data Sheet MA6061T6",
-        "ASM MA6061T6, типовое значение AA",
+        ("ASM Material Data Sheet MA6061T6", "ASM Material Data Sheet MA6061T6"),
+        ("ASM MA6061T6, типовое значение AA", "ASM MA6061T6, typical AA value"),
     ),
     preset(
         "al6082_t6",
-        "Алюминий 6082-T6",
-        "T6, профиль t≤5 мм",
+        ("Алюминий 6082-T6", "Aluminum 6082-T6"),
+        ("T6, профиль t≤5 мм", "T6, section t≤5 mm"),
         (70.0, 0.33, Some(250.0)),
-        "Euralliage 6082, T6",
-        "Hydro EN AW-6082, EN 755-2:2016, профиль t≤5 мм",
+        ("Euralliage 6082, T6", "Euralliage 6082, T6"),
+        (
+            "Hydro EN AW-6082, EN 755-2:2016, профиль t≤5 мм",
+            "Hydro EN AW-6082, EN 755-2:2016, section t≤5 mm",
+        ),
     ),
     preset(
         "al7075_t6",
-        "Алюминий 7075-T6",
-        "T6, справочные данные",
+        ("Алюминий 7075-T6", "Aluminum 7075-T6"),
+        T6_REFERENCE,
         (71.7, 0.33, Some(503.0)),
-        "ASM Material Data Sheet MA7075T6",
-        "ASM MA7075T6, типовое значение AA",
+        ("ASM Material Data Sheet MA7075T6", "ASM Material Data Sheet MA7075T6"),
+        ("ASM MA7075T6, типовое значение AA", "ASM MA7075T6, typical AA value"),
     ),
     preset(
         "bronze_c93200",
-        "Бронза C93200",
+        ("Бронза C93200", "Bronze C93200"),
         AS_CAST,
         (100.0, 0.35, None),
-        "CDA C93200: E≈100 ГПа; MakeItFrom: справочное ν",
+        (
+            "CDA C93200: E≈100 ГПа; MakeItFrom: справочное ν",
+            "CDA C93200: E≈100 GPa; MakeItFrom: reference ν",
+        ),
         BRONZE_PROOF,
     ),
     preset(
         "bronze_c95400",
-        "Бронза C95400",
+        ("Бронза C95400", "Bronze C95400"),
         AS_CAST,
         (106.9, 0.316, None),
-        "Atlas Bronze: E=15 500 ksi; MatWeb C95400 as cast: справочное ν",
+        (
+            "Atlas Bronze: E=15 500 ksi; MatWeb C95400 as cast: справочное ν",
+            "Atlas Bronze: E=15 500 ksi; MatWeb C95400 as cast: reference ν",
+        ),
         BRONZE_PROOF,
     ),
     preset(
         "ti_gr2_ann",
-        "Титан Grade 2",
-        "отжиг 700 °C, 2 ч",
+        ("Титан Grade 2", "Titanium Grade 2"),
+        ("отжиг 700 °C, 2 ч", "annealed at 700 °C for 2 h"),
         (102.0, 0.34, Some(340.0)),
-        "ASM Material Data Sheet MTU021",
-        "ASM MTU021, данные отожжённого образца",
+        ("ASM Material Data Sheet MTU021", "ASM Material Data Sheet MTU021"),
+        ("ASM MTU021, данные отожжённого образца", "ASM MTU021, annealed specimen data"),
     ),
     preset(
         "ti_gr5_ann",
-        "Титан Grade 5 (Ti-6Al-4V)",
-        "отожжённый пруток",
+        ("Титан Grade 5 (Ti-6Al-4V)", "Titanium Grade 5 (Ti-6Al-4V)"),
+        ("отожжённый пруток", "annealed bar"),
         (114.0, 0.33, Some(830.0)),
-        "ASM Material Data Sheet MTP644",
-        "ASM MTP644, данные отожжённого прутка",
+        ("ASM Material Data Sheet MTP644", "ASM Material Data Sheet MTP644"),
+        ("ASM MTP644, данные отожжённого прутка", "ASM MTP644, annealed bar data"),
     ),
 ];
 

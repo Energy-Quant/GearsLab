@@ -2,9 +2,9 @@
 
 use serde_json::{Value, json};
 
-use crate::craft::plugin::forms;
 use crate::craft::plugin::types::PluginError;
-use crate::{axes, design_token, host};
+use crate::spur::{tr, trf};
+use crate::{axes, design_token, host, i18n::open_family};
 
 fn selection() -> Result<Value, PluginError> {
     host("selection.get", json!({"detail":true}))
@@ -38,8 +38,8 @@ fn field_selection() -> Result<Value, PluginError> {
 pub(crate) fn axis_fields() -> Result<String, PluginError> {
     let (value, hint) = match axes::parallel_center(&field_selection()?) {
         Ok(center) => (
-            format!("{center:.3} мм"),
-            "Первая опора — шестерня, вторая — колесо.".to_owned(),
+            trf!("{center:.3} мм", "{center:.3} mm"),
+            tr("Первая опора — шестерня, вторая — колесо.", "The first support is the pinion, the second the wheel.").to_owned(),
         ),
         Err(error) => ("—".to_owned(), error.message),
     };
@@ -62,18 +62,18 @@ fn axis_tools(params: &str) -> Result<String, PluginError> {
         _ => {
             return Err(crate::field(crate::spur::invalid(
                 "action",
-                "Неизвестный режим работы с осями.",
+                tr("Неизвестный режим работы с осями.", "Unknown axis operation mode."),
             )));
         }
     }
-    forms::open("spur", &values.to_string())?;
+    open_family("spur", &values)?;
     Ok(json!({"ok":true,"center_mm":center}).to_string())
 }
 
 pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
     match entry {
         "configure" => {
-            forms::open("spur", "{}")?;
+            open_family("spur", &json!({}))?;
             Ok("{}".into())
         }
         "axis-tools" => axis_tools(params),
@@ -83,9 +83,9 @@ pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
                 Err(err) => Ok(json!({"ok":false,"reason":err.message}).to_string()),
                 Ok(center) => {
                     if entry == "configure-from-axes" {
-                        forms::open(
+                        open_family(
                             "spur",
-                            &json!({"layout":"center","center_mm":center}).to_string(),
+                            &json!({"layout":"center","center_mm":center}),
                         )?;
                     }
                     Ok(json!({"ok":true,"center_mm":center}).to_string())
@@ -103,7 +103,7 @@ pub(crate) fn run(entry: &str, params: &str) -> Result<String, PluginError> {
                 Ok((binding, placement)) => {
                     let params = json!({"layout":"center","center_mm":placement.center,"axis_binding":binding.encode()});
                     if !capture_only {
-                        forms::open("spur", &params.to_string())?;
+                        open_family("spur", &params)?;
                     }
                     Ok(json!({"ok":true,"params":params}).to_string())
                 }

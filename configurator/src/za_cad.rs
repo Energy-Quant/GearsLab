@@ -1,6 +1,7 @@
+use crate::spur::{tr, trf};
 use crate::{
-    PluginError, Progress, field, host, invalid, make_motion_link, move_placed_occurrence, preview,
-    reference, worm_profile, za,
+    PluginError, Progress, field, host, invalid, make_motion_link, manufacture,
+    move_placed_occurrence, preview, reference, worm_profile, za,
 };
 use serde_json::{Value, json};
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -13,6 +14,23 @@ fn new_member(name: &str) -> Result<u64, PluginError> {
     )?["occurrence"]
         .as_u64()
         .ok_or_else(|| PluginError::Trap(format!("{name} has no occurrence")))
+}
+
+fn wheel_shoulder(blank_width: f64, face_width: f64) -> Option<f64> {
+    let shoulder = (blank_width - face_width) / 2.0;
+    (shoulder > 1e-6).then_some(shoulder)
+}
+
+pub(super) fn wheel_seats(
+    sections: &[za::WheelSection],
+    face_width: f64,
+    blank_width: f64,
+) -> Option<[f64; 2]> {
+    if let Some(shoulder) = wheel_shoulder(blank_width, face_width) {
+        Some([-blank_width / 2.0, face_width / 2.0 + shoulder])
+    } else {
+        Some([sections.first()?.axial, sections.last()?.axial])
+    }
 }
 
 pub(super) fn build_wheel(
@@ -52,8 +70,7 @@ pub(super) fn build_wheel(
     }
     // Blank beyond the toothed band: plain shoulders at the wheel root diameter. They carry
     // no teeth, and r_f2 = a - r_a1 - c keeps them clear of the worm at every axial offset.
-    let shoulder = (blank_width - face_width) / 2.0;
-    if shoulder > 1e-6 {
+    if let Some(shoulder) = wheel_shoulder(blank_width, face_width) {
         for (name, z) in [
             ("worm wheel blank shoulder 1", -blank_width / 2.0),
             ("worm wheel blank shoulder 2", face_width / 2.0),
@@ -84,11 +101,31 @@ pub(super) struct Prepared {
 
 /// Pure CAD preparation shared by form validation and execution. No host writes happen here.
 pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepared, PluginError> {
+    prepare_impl(v, report, pair, true)
+}
+
+pub(super) fn validate_for_dialog(
+    v: &Value,
+    report: &mut Value,
+    pair: bool,
+) -> Result<(), PluginError> {
+    prepare_impl(v, report, pair, false).map(|_| ())
+}
+
+fn prepare_impl(
+    v: &Value,
+    report: &mut Value,
+    pair: bool,
+    find_width_limit: bool,
+) -> Result<Prepared, PluginError> {
     let length = reference::number(v, "worm_length_mm", 25.0).map_err(field)?;
     if !(5.0..=1000.0).contains(&length) {
         return Err(field(invalid(
             "worm_length_mm",
-            "Допустимая длина нарезки для 3D: 5–1000 мм (общая граница черновика CAD); дополнительно действует предел четырёх ходов.",
+            tr(
+                "Допустимая длина нарезки для 3D: 5–1000 мм (общая граница черновика CAD); дополнительно действует предел четырёх ходов.",
+                "Allowed cutting length for 3D: 5–1000 mm (overall CAD draft bound); the four-lead limit also applies.",
+            ),
         )));
     }
     let axial_pressure_angle =
@@ -96,7 +133,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     if !(14.5..=25.0).contains(&axial_pressure_angle) {
         return Err(field(invalid(
             "axial_pressure_angle_deg",
-            "Допустимый осевой угол профиля: 14,5–25°.",
+            tr(
+                "Допустимый осевой угол профиля: 14,5–25°.",
+                "Allowed axial profile angle: 14.5–25°.",
+            ),
         )));
     }
     let diameters = |key: &str, i: usize| report[key][i].as_f64().unwrap() / 2.0;
@@ -107,7 +147,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     if v["worm_form"].as_str().unwrap_or("cylindrical") != "cylindrical" {
         return Err(field(invalid(
             "worm_form",
-            "Внутренний построитель ZA получил нецилиндрическую форму.",
+            tr(
+                "Внутренний построитель ZA получил нецилиндрическую форму.",
+                "The internal ZA builder received a non-cylindrical form.",
+            ),
         )));
     }
     let profile_kind =
@@ -144,7 +187,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
     if !(1..=4).contains(&starts) {
         return Err(field(invalid(
             "starts",
-            "3D-построение ограничено четырьмя заходами червяка; это не ограничение справочного расчёта.",
+            tr(
+                "3D-построение ограничено четырьмя заходами червяка; это не ограничение справочного расчёта.",
+                "The 3D build is limited to four worm starts; this is not a limit of the reference calculation.",
+            ),
         )));
     }
     let points = cutter
@@ -152,15 +198,19 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         .ok_or_else(|| {
             field(invalid(
                 "axial_pressure_angle_deg",
-                "Выбранный угол не оставляет положительной толщины вершины или впадины.",
+                tr(
+                    "Выбранный угол не оставляет положительной толщины вершины или впадины.",
+                    "The selected angle leaves no positive tip or root thickness.",
+                ),
             ))
         })?;
     let twist = (length / cutter.lead_per_radian).to_degrees();
     if twist > 1440.0 {
         return Err(field(invalid(
             "worm_length_mm",
-            format!(
+            trf!(
                 "Для черновика выберите длину не более четырёх ходов червяка ({:.1} мм); это ограничение CAD, не справочного расчёта.",
+                "For the draft choose a length of at most four worm leads ({:.1} mm); this is a CAD limit, not a limit of the reference calculation.",
                 (4.0 * TAU * cutter.lead_per_radian * 10.0).floor() / 10.0
             ),
         )));
@@ -171,7 +221,10 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         if !(1.0..=1000.0).contains(&width) {
             return Err(field(invalid(
                 "wheel_face_width_mm",
-                "Допустимая ширина зубчатого венца: 1–1000 мм (общая граница черновика CAD); фактический предел задаёт огибающая.",
+                tr(
+                    "Допустимая ширина зубчатого венца: 1–1000 мм (общая граница черновика CAD); фактический предел задаёт огибающая.",
+                    "Allowed toothed-rim width: 1–1000 mm (overall CAD draft bound); the actual limit is set by the envelope.",
+                ),
             )));
         }
         Some(width)
@@ -199,8 +252,9 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
         if !(blank == 0.0 || (width..=1000.0).contains(&blank)) {
             return Err(field(invalid(
                 "wheel_blank_width_mm",
-                format!(
-                    "Ширина заготовки: 0 (как у зубчатого венца) либо от ширины венца {width} мм до 1000 мм (общая граница черновика CAD)."
+                trf!(
+                    "Ширина заготовки: 0 (как у зубчатого венца) либо от ширины венца {width} мм до 1000 мм (общая граница черновика CAD).",
+                    "Blank width: 0 (same as the toothed rim) or from the rim width {width} mm to 1000 mm (overall CAD draft bound)."
                 ),
             )));
         }
@@ -220,14 +274,25 @@ pub(super) fn prepare(v: &Value, report: &mut Value, pair: bool) -> Result<Prepa
             .wheel_sections(teeth, width, length, root, wheel_root, outer_diameter / 2.0)
             .map_err(|mut error| {
                 if error.field == "wheel_face_width_mm" {
+                    if !find_width_limit {
+                        error.message.push_str(tr(
+                            " Уменьшите ширину зубчатого венца. Для более широкого корпуса увеличьте ширину заготовки.",
+                            " Reduce the toothed rim width. For a wider body, increase the blank width.",
+                        ));
+                        return field(error);
+                    }
                     let max = hob.max_face_width(teeth, root, wheel_root, outer_diameter / 2.0);
                     report["wheel_max_face_width_mm"] = json!(max);
                     error.message = if max > 0.0 {
-                        format!(
-                            "На ширине {width} мм огибающая не даёт гладкой рабочей ветви. Расчётный предел ширины венца по сечениям — около {max} мм без учёта длины червяка. Для более широкого корпуса задайте ширину заготовки."
+                        trf!(
+                            "На ширине {width} мм огибающая не даёт гладкой рабочей ветви. Расчётный предел ширины венца по сечениям — около {max} мм без учёта длины червяка. Для более широкого корпуса задайте ширину заготовки.",
+                            "At {width} mm the envelope yields no smooth working branch. The computed rim-width limit from sections is about {max} mm excluding worm length. For a wider body set the blank width."
                         )
                     } else {
-                        "Огибающая не даёт гладкой рабочей ветви даже на узком венце. Измените геометрию червяка.".into()
+                        tr(
+                            "Огибающая не даёт гладкой рабочей ветви даже на узком венце. Измените геометрию червяка.",
+                            "The envelope yields no smooth working branch even on a narrow rim. Change the worm geometry.",
+                        ).into()
                     };
                 }
                 field(error)
@@ -306,7 +371,10 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     if attached && !pair {
         return Err(field(invalid(
             "build_mode",
-            "Отдельный червяк не является передачей: установка на валы доступна только для пары.",
+            tr(
+                "Отдельный червяк не является передачей: установка на валы доступна только для пары.",
+                "A lone worm is not a transmission: shaft mounting is available only for the pair.",
+            ),
         )));
     }
     let parts = crate::workflow::parts(v);
@@ -334,7 +402,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     let worm_shaft = ([0.0; 3], [0.0, 0.0, 1.0]);
     let wheel_shaft = ([0.0, cutter.center, 0.0], [1.0, 0.0, 0.0]);
     let att = if attached {
-        Some(crate::attachment::prepare(
+        Some(crate::attachment::prepare_seated(
             v,
             &[
                 crate::attachment::Shaft {
@@ -346,7 +414,18 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
                     axis: wheel_shaft.1,
                 },
             ],
+            &[
+                Some([-length / 2.0, length / 2.0]),
+                sections
+                    .as_deref()
+                    .and_then(|sections| wheel_seats(sections, face_width, blank_width)),
+            ],
         )?)
+    } else {
+        None
+    };
+    let target = if let Some(att) = &att {
+        manufacture::target(v, att, &[Some(worm_body.as_str()), Some("Wheel")])?
     } else {
         None
     };
@@ -354,7 +433,10 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         report["input"]["build_mode"] = mode.clone();
         report["build_mode"] = mode.clone();
     }
-    let mut progress = Progress::new(if pair { 4 } else { 2 }, "червяк");
+    if is_preview && let Some(t) = target.as_ref() {
+        return Ok(manufacture::preview_report(t, report));
+    }
+    let mut progress = Progress::new(if pair { 4 } else { 2 }, tr("червяк", "worm"));
     let worm_occurrence = if pair {
         Some(new_member("Worm")?)
     } else {
@@ -381,9 +463,9 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         json!({"sketch":format!("{} transverse section",profile_kind.code()),"path_sketch":format!("{} worm axis",profile_kind.code()),"path":["l1"],"twist":twist,"operation":"new","name":format!("{} screw surface",profile_kind.code()),"body_name":worm_body}),
     )?;
     progress.complete(if pair {
-        "колесо"
+        tr("колесо", "wheel")
     } else {
-        "проверка"
+        tr("проверка", "check")
     });
     if is_preview && !pair {
         return preview::finish(report, &mut progress);
@@ -394,7 +476,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
             .ok_or_else(|| PluginError::Trap("Missing ZA wheel blank outside diameter".into()))?
             / 2.0;
         let wheel_id = build_wheel(sections, wheel_root, face_width, blank_width, outer_radius)?;
-        progress.complete("компоновка");
+        progress.complete(tr("компоновка", "layout"));
         host("component.activate", json!({"component":0}))?;
         let wheel_local = [
             [0.0, 0.0, 1.0, 0.0],
@@ -407,8 +489,12 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
         } else {
             move_placed_occurrence(wheel_id, wheel_local)?;
         }
+        if let Some(target) = target {
+            report["wheel_geometry_generated"] = json!(!is_preview);
+            return manufacture::finish(&target, report, &mut progress, is_preview);
+        }
         if is_preview {
-            progress.complete("предпросмотр");
+            progress.complete(tr("предпросмотр", "preview"));
             return preview::finish(report, &mut progress);
         }
         report["wheel_geometry_generated"] = json!(true);
@@ -436,7 +522,7 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
                 report["motion_study"] = crate::attachment::study("Worm shaft", 360.0)?;
             }
         }
-        progress.complete("проверка");
+        progress.complete(tr("проверка", "check"));
     }
     {
         let names: Vec<&str> = if pair {
@@ -467,6 +553,6 @@ pub(super) fn run(v: &Value, mut report: Value, pair: bool) -> Result<String, Pl
     host("view.fit", json!({}))?;
     report["geometry_generated"] = json!(true);
     host("storage.set", json!({"document":report}))?;
-    progress.complete("готово");
+    progress.complete(tr("готово", "done"));
     Ok(report.to_string())
 }

@@ -4,6 +4,7 @@
 //! Tsuji/Kawasaki/Gunbara and related crown-generation literature.  It is not
 //! a crowning, transmission-error, or production-certification model.
 use super::Layout;
+use crate::spur::tr;
 use crate::{invalid, Invalid};
 use std::f64::consts::PI;
 
@@ -118,7 +119,7 @@ fn context(
     let delta = layout.reference.pitch_angle_deg[member].to_radians();
     let (sin_delta, cos_delta) = delta.sin_cos();
     if sin_delta <= 1e-12 || cos_delta <= 1e-12 {
-        return Err(invalid("shaft_angle_deg", "Вырожденный делительный конус."));
+        return Err(invalid("shaft_angle_deg", tr("Вырожденный делительный конус.", "Degenerate pitch cone.")));
     }
     let beta = if member == 0 {
         layout.beta
@@ -131,7 +132,10 @@ fn context(
     if u <= 0.0 || (-crown_offset / u).abs() >= 1.0 {
         return Err(invalid(
             "trace_angle_deg",
-            "Касательная линейная образующая не пересекает этот торец венца.",
+            tr(
+                "Касательная линейная образующая не пересекает этот торец венца.",
+                "The tangent straight generatrix does not intersect this rim face.",
+            ),
         ));
     }
     let half_thickness = PI / (2.0 * f64::from(layout.spec.teeth[member]))
@@ -139,7 +143,10 @@ fn context(
     if !(half_thickness.is_finite() && half_thickness > 0.0) {
         return Err(invalid(
             "backlash_mm",
-            "Боковой зазор смыкает зуб тангенциальной пары.",
+            tr(
+                "Боковой зазор смыкает зуб тангенциальной пары.",
+                "The backlash closes the tooth of the tangential pair.",
+            ),
         ));
     }
     Ok(Context {
@@ -256,33 +263,48 @@ fn flank(
     let pitch = ctx.eval(t0).ok_or_else(|| {
         invalid(
             "trace_angle_deg",
-            "Сингулярность плоской венцовой образующей на делительном радиусе.",
+            tr(
+                "Сингулярность плоской венцовой образующей на делительном радиусе.",
+                "Singularity of the flat crown generatrix at the pitch radius.",
+            ),
         )
     })?;
     if (pitch.radius - pitch_radius).abs() > 2e-8 * pitch_radius.max(1.0) {
         return Err(invalid(
             "trace_angle_deg",
-            "Численная делительная точка не лежит на делительном конусе.",
+            tr(
+                "Численная делительная точка не лежит на делительном конусе.",
+                "The numeric pitch point does not lie on the pitch cone.",
+            ),
         ));
     }
     let tip_branch = roll_branch(&ctx, pitch, pitch_radius, tip_radius, true);
     if !tip_branch.reached {
         return Err(invalid(
             "trace_angle_deg",
-            "Рабочая ветвь плоской венцовой образующей сворачивается до вершины зуба. Измените угол линии, ширину или профиль.",
+            tr(
+                "Рабочая ветвь плоской венцовой образующей сворачивается до вершины зуба. Измените угол линии, ширину или профиль.",
+                "The working branch of the flat crown generatrix collapses before the tooth tip. Change the trace angle, width, or profile.",
+            ),
         ));
     }
     let root_branch = roll_branch(&ctx, pitch, pitch_radius, root_radius, false);
     let last_root = root_branch.samples.last().copied().ok_or_else(|| {
         invalid(
             "trace_angle_deg",
-            "Нет непрерывной корневой ветви плоской венцовой образующей.",
+            tr(
+                "Нет непрерывной корневой ветви плоской венцовой образующей.",
+                "No continuous root branch of the flat crown generatrix.",
+            ),
         )
     })?;
     if pitch_radius - last_root.radius <= 1e-8 {
         return Err(invalid(
             "trace_angle_deg",
-            "Корневая ветвь не покидает делительный радиус до первой сингулярности.",
+            tr(
+                "Корневая ветвь не покидает делительный радиус до первой сингулярности.",
+                "The root branch does not leave the pitch radius before the first singularity.",
+            ),
         ));
     }
     let generated_root = if root_branch.reached {
@@ -293,7 +315,10 @@ fn flank(
     if generated_root >= tip_radius {
         return Err(invalid(
             "trace_angle_deg",
-            "Непрерывная ветвь не оставляет активной высоты зуба.",
+            tr(
+                "Непрерывная ветвь не оставляет активной высоты зуба.",
+                "The continuous branch leaves no active tooth height.",
+            ),
         ));
     }
     let radius_at = |index: usize| {
@@ -307,14 +332,20 @@ fn flank(
             .ok_or_else(|| {
                 invalid(
                     "trace_angle_deg",
-                    "Непрерывная ветвь не достигает даже первой активной радиальной линии.",
+                    tr(
+                        "Непрерывная ветвь не достигает даже первой активной радиальной линии.",
+                        "The continuous branch does not even reach the first active radial line.",
+                    ),
                 )
             })?
     };
     if FLANK_POINTS - first_active < 4 {
         return Err(invalid(
             "trace_angle_deg",
-            "После облегчения корня остаётся слишком мало активной образующей.",
+            tr(
+                "После облегчения корня остаётся слишком мало активной образующей.",
+                "Too little active generatrix remains after root relief.",
+            ),
         ));
     }
     let first_radius = radius_at(first_active);
@@ -326,7 +357,10 @@ fn flank(
     .ok_or_else(|| {
         invalid(
             "trace_angle_deg",
-            "Не удалось продолжить непрерывную ветвь образующей до первого активного радиуса.",
+            tr(
+                "Не удалось продолжить непрерывную ветвь образующей до первого активного радиуса.",
+                "Could not extend the continuous generatrix branch to the first active radius.",
+            ),
         )
     })?;
     let mut points = Vec::with_capacity(FLANK_POINTS);
@@ -351,7 +385,10 @@ fn flank(
         .ok_or_else(|| {
             invalid(
                 "trace_angle_deg",
-                "Не удалось продолжить непрерывную ветвь образующей до активного радиуса.",
+                tr(
+                    "Не удалось продолжить непрерывную ветвь образующей до активного радиуса.",
+                    "Could not extend the continuous generatrix branch to the active radius.",
+                ),
             )
         })?;
         points.push(Polar {
@@ -363,7 +400,10 @@ fn flank(
         if pair[1].radius <= pair[0].radius + 1e-9 {
             return Err(invalid(
                 "trace_angle_deg",
+                tr(
                 "Активные радиусы фланга перестали быть монотонными.",
+                "The flank active radii stopped being monotone.",
+            ),
             ));
         }
     }
@@ -426,7 +466,10 @@ pub(super) fn section(
     if root_angle <= 0.0 || tip_angle >= PI / 2.0 {
         return Err(invalid(
             "shaft_angle_deg",
-            "Угол конуса не оставляет места для вершины и впадины зуба.",
+            tr(
+                "Угол конуса не оставляет места для вершины и впадины зуба.",
+                "The cone angle leaves no room for the tooth tip and root.",
+            ),
         ));
     }
     let root_radius = z * root_angle.tan();
@@ -435,7 +478,10 @@ pub(super) fn section(
     if !(root_radius < pitch_radius && pitch_radius < tip_radius) {
         return Err(invalid(
             "outer_module_mm",
-            "Высота зуба несовместима с сечением тангенциальной конической пары.",
+            tr(
+                "Высота зуба несовместима с сечением тангенциальной конической пары.",
+                "The tooth height is incompatible with the tangential bevel-pair section.",
+            ),
         ));
     }
     let negative = flank(
@@ -463,7 +509,10 @@ pub(super) fn section(
     if !angular_gap_positive(&negative, &positive, root_radius, tip_radius, tooth_pitch) {
         return Err(invalid(
             "trace_angle_deg",
-            "Фланки зуба пересеклись или впадина сомкнулась на согласованном радиусе.",
+            tr(
+                "Фланки зуба пересеклись или впадина сомкнулась на согласованном радиусе.",
+                "The tooth flanks crossed or the root closed at the matched radius.",
+            ),
         ));
     }
     let mut outline = Vec::with_capacity(
@@ -497,7 +546,10 @@ pub(super) fn section(
         if !(gap.is_finite() && gap > 1e-8) {
             return Err(invalid(
                 "trace_angle_deg",
-                "Корневая дуга соседних зубьев самопересекается.",
+                tr(
+                    "Корневая дуга соседних зубьев самопересекается.",
+                    "The root arc of adjacent teeth self-intersects.",
+                ),
             ));
         }
         for index in 1..=ROOT_ARC_POINTS {

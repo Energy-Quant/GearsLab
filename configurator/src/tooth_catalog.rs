@@ -1,5 +1,5 @@
 //! Shared normal-module rows and basic involute profile presets for cylindrical and rack forms.
-use crate::spur::{invalid, Invalid};
+use crate::spur::{Invalid, invalid, tr, trf};
 use serde_json::Value;
 
 pub(crate) const MIN_MODULE_MM: f64 = 0.5;
@@ -60,10 +60,15 @@ fn number(v: &Value, key: &'static str, default: f64, min: f64, max: f64) -> Res
     v.get(key)
         .map_or(Some(default), Value::as_f64)
         .filter(|x| (min..=max).contains(x))
-        .ok_or_else(|| invalid(key, format!("Допустимый диапазон: {min}–{max}.")))
+        .ok_or_else(|| {
+            invalid(
+                key,
+                trf!("Допустимый диапазон: {min}–{max}.", "Allowed range: {min}–{max}."),
+            )
+        })
 }
 
-fn row(series: &str) -> Option<&'static ModuleRow> {
+pub(crate) fn row(series: &str) -> Option<&'static ModuleRow> {
     MODULE_ROWS.iter().find(|row| row.series == series)
 }
 
@@ -78,18 +83,37 @@ pub(crate) fn module_and_profile(v: &Value) -> Result<(f64, f64, f64, f64), Inva
         number(v, "custom_module_mm", 2.0, MIN_MODULE_MM, MAX_MODULE_MM)?
     } else {
         let Some(row) = row(series) else {
-            return Err(invalid("series", "Неизвестный источник модуля."));
+            return Err(invalid(
+                "series",
+                tr("Неизвестный источник модуля.", "Unknown module source."),
+            ));
         };
         let text = match v.get(row.field) {
             Some(value) => value
                 .as_str()
-                .ok_or_else(|| invalid(row.field, "Выберите модуль из доступного ряда."))?,
+                .ok_or_else(|| {
+                    invalid(
+                        row.field,
+                        tr(
+                            "Выберите модуль из доступного ряда.",
+                            "Select a module from the available series.",
+                        ),
+                    )
+                })?,
             None => row.default,
         };
         text.parse::<f64>()
             .ok()
             .filter(|m| listed(*m, row.modules))
-            .ok_or_else(|| invalid(row.field, "Выберите модуль из доступного ряда."))?
+            .ok_or_else(|| {
+                invalid(
+                    row.field,
+                    tr(
+                        "Выберите модуль из доступного ряда.",
+                        "Select a module from the available series.",
+                    ),
+                )
+            })?
     };
     let (angle_deg, addendum, clearance) = match v["profile"].as_str().unwrap_or("iso53") {
         "iso53" | "gost13755" => (20.0, 1.0, 0.25),
@@ -100,7 +124,12 @@ pub(crate) fn module_and_profile(v: &Value) -> Result<(f64, f64, f64, f64), Inva
             number(v, "addendum_coeff", 1.0, 0.8, 1.2)?,
             number(v, "clearance_coeff", 0.25, 0.2, 0.4)?,
         ),
-        _ => return Err(invalid("profile", "Неизвестный исходный профиль.")),
+        _ => {
+            return Err(invalid(
+                "profile",
+                tr("Неизвестный исходный профиль.", "Unknown basic profile."),
+            ));
+        }
     };
     Ok((module, angle_deg, addendum, clearance))
 }
@@ -187,8 +216,22 @@ mod tests {
     #[test]
     fn manifest_options_match_the_shared_catalog() {
         let manifest: Value = serde_json::from_str(include_str!("../package/plugin.json")).unwrap();
-        let defs = &manifest["$defs"];
-        let series: Vec<&str> = defs["series"]["oneOf"]
+        let entries = manifest["runtime"]["entries"].as_array().unwrap();
+        let props = |name: &str| {
+            &entries.iter().find(|e| e["name"] == name).unwrap()["input_schema"]["properties"]
+        };
+        let spur = props("spur");
+        let rack = props("rack-pinion");
+        let def_for = |field: &str| {
+            let reference = spur[field]["$ref"]
+                .as_str()
+                .expect("catalog field must refer to a shared definition");
+            assert_eq!(rack[field], spur[field], "shared field {field}");
+            manifest
+                .pointer(reference.strip_prefix('#').unwrap())
+                .expect("catalog reference must resolve")
+        };
+        let series: Vec<&str> = def_for("series")["oneOf"]
             .as_array()
             .unwrap()
             .iter()
@@ -203,7 +246,7 @@ mod tests {
             {"field":"series","eq":"din"}
         ]});
         for row in MODULE_ROWS {
-            let def = &defs[row.field];
+            let def = def_for(row.field);
             assert_eq!(def["default"].as_str().unwrap(), row.default, "{}", row.field);
             let visibility = if row.field == "standard_module" {
                 shared_visibility.clone()
@@ -220,14 +263,14 @@ mod tests {
             assert_eq!(options, row.modules, "{}", row.field);
         }
         assert_eq!(
-            defs["custom_module_mm"]["minimum"].as_f64().unwrap(),
+            def_for("custom_module_mm")["minimum"].as_f64().unwrap(),
             MIN_MODULE_MM
         );
         assert_eq!(
-            defs["custom_module_mm"]["maximum"].as_f64().unwrap(),
+            def_for("custom_module_mm")["maximum"].as_f64().unwrap(),
             MAX_MODULE_MM
         );
-        let profiles: Vec<&str> = defs["profile"]["oneOf"]
+        let profiles: Vec<&str> = def_for("profile")["oneOf"]
             .as_array()
             .unwrap()
             .iter()
@@ -237,19 +280,5 @@ mod tests {
             profiles,
             ["iso53", "gost13755", "project25full", "project20stub", "custom"]
         );
-        for entry in manifest["runtime"]["entries"].as_array().unwrap() {
-            if matches!(entry["name"].as_str(), Some("spur" | "rack-pinion")) {
-                let props = entry["input_schema"]["properties"].as_object().unwrap();
-                for row in MODULE_ROWS {
-                    assert_eq!(
-                        props[row.field]["$ref"],
-                        format!("#/$defs/{}", row.field),
-                        "{}.{}",
-                        entry["name"],
-                        row.field
-                    );
-                }
-            }
-        }
     }
 }
